@@ -11,6 +11,7 @@ import RoleGuard from "#/components/RoleGuard";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import DataTable, { type Column } from "#/components/ui/DataTable";
 import Modal from "#/components/ui/Modal";
+import DateInput from "#/components/DateInput";
 import {
   AlertCircle,
   Search,
@@ -1086,11 +1087,10 @@ function WastePage() {
 
         {/* Row 2 — Date range */}
         <div className="grid grid-cols-[1fr_auto_1fr] gap-2 items-center">
-          <input
-            type="date"
+          <DateInput
             value={effectiveDateFrom}
-            onChange={(e) => {
-              setFilter("dateFrom", e.target.value);
+            onChange={(iso) => {
+              setFilter("dateFrom", iso);
               setPage(0);
             }}
             aria-label="Tanggal awal"
@@ -1099,11 +1099,10 @@ function WastePage() {
           <span className="flex items-center justify-center text-muted-foreground text-sm font-medium px-1">
             —
           </span>
-          <input
-            type="date"
+          <DateInput
             value={effectiveDateTo}
-            onChange={(e) => {
-              setFilter("dateTo", e.target.value);
+            onChange={(iso) => {
+              setFilter("dateTo", iso);
               setPage(0);
             }}
             aria-label="Tanggal akhir"

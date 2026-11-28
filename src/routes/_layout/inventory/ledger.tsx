@@ -15,6 +15,7 @@ import {
 } from "#/lib/stock-ledger-query";
 import type { UnknownRecord } from "#/lib/unknown-record";
 import { formatQuantity } from "#/lib/utils";
+import DateInput from "#/components/DateInput";
 import { isoDateDaysAgo } from "#/components/pos/HistoryDateFilter";
 import { getBranches } from "#/lib/server/branches";
 import { getRecipes } from "#/lib/server/recipes";
@@ -512,14 +513,15 @@ function LedgerPage() {
             >
               Dari
             </label>
-            <input
+            <DateInput
               id="ledger-date-from"
-              type="date"
               value={dateFrom}
-              onChange={(e) => setDateRange(e.target.value, dateTo)}
+              onChange={(iso) => setDateRange(iso, dateTo)}
               aria-label="Tanggal awal"
               max={dateTo || undefined}
-              className="h-11 min-w-0 flex-1 rounded-xl border border-input bg-background px-3 text-[16px] font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:w-auto sm:min-w-[150px] sm:flex-none sm:rounded-md sm:px-2 sm:text-sm sm:font-normal sm:shadow-none"
+              calendarLabel="Buka kalender untuk tanggal awal"
+              wrapperClassName="min-w-0 flex-1 sm:flex-none"
+              className="h-11 w-full rounded-xl border border-input bg-background px-3 text-[16px] font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:w-auto sm:min-w-[150px] sm:rounded-md sm:px-2 sm:text-sm sm:font-normal sm:shadow-none"
             />
           </div>
           <span className="hidden sm:inline text-muted-foreground text-xs" aria-hidden="true">
@@ -587,14 +589,15 @@ function LedgerPage() {
             >
               Sampai
             </label>
-            <input
+            <DateInput
               id="ledger-date-to"
-              type="date"
               value={dateTo}
-              onChange={(e) => setDateRange(dateFrom, e.target.value)}
+              onChange={(iso) => setDateRange(dateFrom, iso)}
               aria-label="Tanggal akhir"
               min={dateFrom || undefined}
-              className="h-11 min-w-0 flex-1 rounded-xl border border-input bg-background px-3 text-[16px] font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:w-auto sm:min-w-[150px] sm:flex-none sm:rounded-md sm:px-2 sm:text-sm sm:font-normal sm:shadow-none"
+              calendarLabel="Buka kalender untuk tanggal akhir"
+              wrapperClassName="min-w-0 flex-1 sm:flex-none"
+              className="h-11 w-full rounded-xl border border-input bg-background px-3 text-[16px] font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-8 sm:w-auto sm:min-w-[150px] sm:rounded-md sm:px-2 sm:text-sm sm:font-normal sm:shadow-none"
             />
           </div>
         </div>

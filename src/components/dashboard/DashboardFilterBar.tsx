@@ -1,4 +1,5 @@
 import { CalendarDays, RefreshCw } from "lucide-react";
+import DateInput from "#/components/DateInput";
 import { DASHBOARD_PERIOD_OPTIONS, type DashboardPeriod } from "#/lib/dashboard-range";
 
 const QUICK_PERIODS: DashboardPeriod[] = [
@@ -89,35 +90,29 @@ export default function DashboardFilterBar({
         </div>
 
         <div className="flex flex-wrap items-end gap-2">
-          <div className="space-y-1">
+          <div className="w-full space-y-1 sm:w-40">
             <label
               htmlFor="dashboard-from"
               className="text-[11px] font-medium text-muted-foreground"
             >
               Dari
             </label>
-            <input
+            <DateInput
               id="dashboard-from"
-              type="date"
               value={from ?? ""}
-              onChange={function (event) {
-                onFromChange(event.target.value);
-              }}
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm sm:w-36"
+              onChange={onFromChange}
+              calendarLabel="Buka kalender untuk tanggal Dari"
             />
           </div>
-          <div className="space-y-1">
+          <div className="w-full space-y-1 sm:w-40">
             <label htmlFor="dashboard-to" className="text-[11px] font-medium text-muted-foreground">
               Sampai
             </label>
-            <input
+            <DateInput
               id="dashboard-to"
-              type="date"
               value={to ?? ""}
-              onChange={function (event) {
-                onToChange(event.target.value);
-              }}
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm sm:w-36"
+              onChange={onToChange}
+              calendarLabel="Buka kalender untuk tanggal Sampai"
             />
           </div>
 

@@ -2,6 +2,8 @@
 // History Date Filter — range picker for the POS history list
 // ============================================================
 
+import DateInput from "#/components/DateInput";
+
 /** Local (not UTC) "YYYY-MM-DD" for a date `days` days before today. */
 export function isoDateDaysAgo(days: number): string {
   const d = new Date();
@@ -53,10 +55,9 @@ export default function HistoryDateFilter({ dateFrom, dateTo, onChange }: Histor
 
   return (
     // Single column everywhere: this filter lives in narrow panels (the
-    // 320–380px POS cart sidebar, mobile history tab). Two side-by-side date
-    // inputs squeeze each field to ~140px, cropping the date text and pushing
-    // the native calendar popup outside the panel where overflow-hidden
-    // ancestors clip it. Stacked full-width fields never overflow.
+    // 320–380px POS cart sidebar, mobile history tab). Side-by-side date
+    // fields squeeze each field to ~140px and crop the date text. Stacked
+    // full-width fields keep both dates readable and typable.
     <div className="flex flex-col gap-2 min-w-0">
       {/* Preset chips — chips left, Reset right, spread across the row */}
       <div className="flex items-center justify-between gap-1 flex-wrap">
@@ -95,36 +96,38 @@ export default function HistoryDateFilter({ dateFrom, dateTo, onChange }: Histor
         )}
       </div>
       {/* From / To — each field is an unbreakable label+input unit that fills
-          the full row width. 16px input text prevents iOS Safari focus-zoom;
-          stacked rows keep the native calendar popup inside the panel. */}
+          the full row width. Dates are typed directly; the calendar button
+          stays available without pushing the popup outside the panel. */}
       <div className="flex items-center gap-1.5 min-w-0">
         <label htmlFor="pos-history-from" className="shrink-0 text-[11px] text-muted-foreground">
           Dari
         </label>
-        <input
+        <DateInput
           id="pos-history-from"
-          type="date"
           value={dateFrom}
           max={dateTo || undefined}
-          onChange={function (e) {
-            onChange(e.target.value, dateTo);
+          onChange={function (iso) {
+            onChange(iso, dateTo);
           }}
-          className="h-9 min-w-0 w-full flex-1 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+          calendarLabel="Buka kalender untuk tanggal awal"
+          wrapperClassName="w-full flex-1 min-w-0"
+          className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground"
         />
       </div>
       <div className="flex items-center gap-1.5 min-w-0">
         <label htmlFor="pos-history-to" className="shrink-0 text-[11px] text-muted-foreground">
           Sampai
         </label>
-        <input
+        <DateInput
           id="pos-history-to"
-          type="date"
           value={dateTo}
           min={dateFrom || undefined}
-          onChange={function (e) {
-            onChange(dateFrom, e.target.value);
+          onChange={function (iso) {
+            onChange(dateFrom, iso);
           }}
-          className="h-9 min-w-0 w-full flex-1 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+          calendarLabel="Buka kalender untuk tanggal akhir"
+          wrapperClassName="w-full flex-1 min-w-0"
+          className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground"
         />
       </div>
     </div>

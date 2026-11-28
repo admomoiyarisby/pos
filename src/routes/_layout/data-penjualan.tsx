@@ -25,6 +25,7 @@ import { useAuth } from "#/lib/auth-context";
 import { getBranches } from "#/lib/server/branches";
 import { getRecipesWithHpp } from "#/lib/server/finance";
 import MoneyInput from "#/components/MoneyInput";
+import DateInput from "#/components/DateInput";
 import {
   getSalesData,
   getSalesOrderDetail,
@@ -1094,10 +1095,9 @@ function OrderEditModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">Tanggal</label>
-              <input
-                type="date"
+              <DateInput
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(iso) => setDate(iso)}
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
               />
             </div>

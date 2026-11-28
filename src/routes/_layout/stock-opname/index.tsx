@@ -8,6 +8,7 @@ import RoleGuard from "#/components/RoleGuard";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import DataTable, { type Column } from "#/components/ui/DataTable";
 import Modal from "#/components/ui/Modal";
+import DateInput from "#/components/DateInput";
 import {
   getStockOpnames,
   triggerStockOpname,
@@ -510,10 +511,9 @@ function StockOpnamePage() {
           </div>
           <div className="space-y-2">
             <label className="text-sm font-medium">Tanggal</label>
-            <input
-              type="date"
+            <DateInput
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(iso) => setSelectedDate(iso)}
               className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
             />
             {/* ADR 0021: the opname's date decides whether it moves stock */}

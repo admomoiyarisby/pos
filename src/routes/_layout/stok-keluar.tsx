@@ -3,6 +3,7 @@ import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import RoleGuard from "#/components/RoleGuard";
 import { IngredientUsageSection } from "#/components/finance/IngredientUsageSection";
+import DateInput from "#/components/DateInput";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import { useAuth } from "#/lib/auth-context";
 import { getDailyIngredientUsage } from "#/lib/server/finance";
@@ -223,12 +224,12 @@ function StokKeluarPage() {
           {periodType === "harian" && (
             <div className="w-full space-y-1 sm:w-auto">
               <label className="text-xs text-muted-foreground">Tanggal</label>
-              <input
-                type="date"
+              <DateInput
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(iso) => setSelectedDate(iso)}
                 aria-label="Tanggal"
                 className="block h-10 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:w-auto sm:text-sm"
+                calendarLabel="Buka kalender untuk tanggal"
               />
             </div>
           )}
@@ -237,22 +238,22 @@ function StokKeluarPage() {
               <div className="grid w-full grid-cols-2 gap-3 sm:contents">
                 <div className="w-full space-y-1 sm:w-auto">
                   <label className="text-xs text-muted-foreground">Dari</label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={rangeFrom}
-                    onChange={(e) => setRangeFrom(e.target.value)}
+                    onChange={(iso) => setRangeFrom(iso)}
                     aria-label="Dari tanggal"
                     className="block h-10 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:w-auto sm:text-sm"
+                    calendarLabel="Buka kalender untuk tanggal dari"
                   />
                 </div>
                 <div className="w-full space-y-1 sm:w-auto">
                   <label className="text-xs text-muted-foreground">Sampai</label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={rangeTo}
-                    onChange={(e) => setRangeTo(e.target.value)}
+                    onChange={(iso) => setRangeTo(iso)}
                     aria-label="Sampai tanggal"
                     className="block h-10 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:w-auto sm:text-sm"
+                    calendarLabel="Buka kalender untuk tanggal sampai"
                   />
                 </div>
                 {/* The outlets close the books on the 25th, so their month runs

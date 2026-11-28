@@ -4,6 +4,7 @@ import { useTableUrlState } from "#/hooks/useTableUrlState";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "#/lib/auth-context";
 import RoleGuard from "#/components/RoleGuard";
+import DateInput from "#/components/DateInput";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import DataTable, { type Column } from "#/components/ui/DataTable";
 import { ShiftCashDetail } from "#/components/pos/ShiftCashDetail";
@@ -330,20 +331,22 @@ function ShiftSessionsPage() {
             </span>
           )}
           <div className="flex items-center gap-2">
-            <input
-              type="date"
+            <DateInput
               value={filters.dateFrom ?? ""}
-              onChange={(e) => setFilter("dateFrom", e.target.value)}
+              onChange={(iso) => setFilter("dateFrom", iso)}
               aria-label="Tanggal mulai"
-              className="h-11 sm:h-9 flex-1 sm:flex-none rounded-lg sm:rounded-md border border-input bg-background px-3 text-[16px] sm:text-sm"
+              className="h-11 sm:h-9 rounded-lg sm:rounded-md border border-input bg-background px-3 text-[16px] sm:text-sm"
+              wrapperClassName="min-w-0 flex-1 sm:flex-none"
+              calendarLabel="Buka kalender untuk tanggal mulai"
             />
             <span className="text-sm text-muted-foreground">sampai</span>
-            <input
-              type="date"
+            <DateInput
               value={filters.dateTo ?? ""}
-              onChange={(e) => setFilter("dateTo", e.target.value)}
+              onChange={(iso) => setFilter("dateTo", iso)}
               aria-label="Tanggal akhir"
-              className="h-11 sm:h-9 flex-1 sm:flex-none rounded-lg sm:rounded-md border border-input bg-background px-3 text-[16px] sm:text-sm"
+              className="h-11 sm:h-9 rounded-lg sm:rounded-md border border-input bg-background px-3 text-[16px] sm:text-sm"
+              wrapperClassName="min-w-0 flex-1 sm:flex-none"
+              calendarLabel="Buka kalender untuk tanggal akhir"
             />
           </div>
           {(filters.branchId || filters.dateFrom || filters.dateTo) && (

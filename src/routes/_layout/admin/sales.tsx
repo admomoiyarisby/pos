@@ -21,6 +21,7 @@ import { Badge } from "#/components/ui/badge";
 import { toast } from "sonner";
 import { AlertCircle, Search, X, Plus, Building2, CalendarDays, Tag } from "lucide-react";
 import MoneyInput from "#/components/MoneyInput";
+import DateInput from "#/components/DateInput";
 
 export const Route = createFileRoute("/_layout/admin/sales")({
   component: SalesAdminPage,
@@ -298,12 +299,12 @@ function SalesAdminPage() {
               <label className="hidden sm:block text-xs font-medium text-muted-foreground">
                 Dari
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={dateFrom ?? ""}
-                onChange={(e) => setFilter("dateFrom", e.target.value)}
+                onChange={(iso) => setFilter("dateFrom", iso)}
                 aria-label="Dari tanggal"
                 className="h-11 sm:h-9 w-full rounded-xl sm:rounded-md border border-input bg-background px-3 text-[15px] sm:text-sm font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                calendarLabel="Buka kalender untuk tanggal awal"
               />
             </div>
             <span className="hidden sm:flex items-center justify-center text-muted-foreground text-sm pb-2">
@@ -316,12 +317,12 @@ function SalesAdminPage() {
               <label className="hidden sm:block text-xs font-medium text-muted-foreground">
                 Sampai
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={dateTo ?? ""}
-                onChange={(e) => setFilter("dateTo", e.target.value)}
+                onChange={(iso) => setFilter("dateTo", iso)}
                 aria-label="Sampai tanggal"
                 className="h-11 sm:h-9 w-full rounded-xl sm:rounded-md border border-input bg-background px-3 text-[15px] sm:text-sm font-medium shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                calendarLabel="Buka kalender untuk tanggal akhir"
               />
             </div>
             <div className="hidden sm:block space-y-1">

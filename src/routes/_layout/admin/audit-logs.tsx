@@ -6,6 +6,7 @@ import { lookupLabel } from "#/lib/label-lookup";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import RoleGuard from "#/components/RoleGuard";
+import DateInput from "#/components/DateInput";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import DataTable, { type Column } from "#/components/ui/DataTable";
 import Modal from "#/components/ui/Modal";
@@ -146,18 +147,20 @@ function AuditLogsPage() {
             <option value="UPDATE">UPDATE</option>
             <option value="DELETE">DELETE</option>
           </select>
-          <input
-            type="date"
+          <DateInput
             value={filters.dateFrom ?? ""}
-            onChange={(e) => setFilter("dateFrom", e.target.value)}
+            onChange={(iso) => setFilter("dateFrom", iso)}
             className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            wrapperClassName="w-40"
+            calendarLabel="Buka kalender untuk tanggal awal"
           />
           <span className="text-muted-foreground">sampai</span>
-          <input
-            type="date"
+          <DateInput
             value={filters.dateTo ?? ""}
-            onChange={(e) => setFilter("dateTo", e.target.value)}
+            onChange={(iso) => setFilter("dateTo", iso)}
             className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            wrapperClassName="w-40"
+            calendarLabel="Buka kalender untuk tanggal akhir"
           />
         </div>
 

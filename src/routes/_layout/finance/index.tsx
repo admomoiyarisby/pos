@@ -8,6 +8,7 @@ import { IngredientUsageSection } from "#/components/finance/IngredientUsageSect
 import { usePageTitle } from "#/hooks/usePageTitle";
 import Modal from "#/components/ui/Modal";
 import MoneyInput from "#/components/MoneyInput";
+import DateInput from "#/components/DateInput";
 import {
   getDailyPnl,
   getDailyHppBreakdown,
@@ -1358,6 +1359,9 @@ function FinancePage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [revenueType, setRevenueType] = useState<"manual" | "channel">("manual");
+  // Modal dates are controlled so DateInput can render the id-ID text while
+  // the hidden `name="date"` field still submits canonical ISO to FormData.
+  const [formDate, setFormDate] = useState("");
   const [activeTab, setActiveTab] = useState<"keuangan" | "barang-rusak">("keuangan");
   // Sub-tabs inside the Keuangan tab: ledger (daily rows), per-channel P&L,
   // stock usage recap, cash reconciliation. One focus per view instead of one
@@ -1630,7 +1634,10 @@ function FinancePage() {
         {canEdit && (
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
+            onClick={() => {
+              setFormDate("");
+              setModalOpen(true);
+            }}
             className="h-11 rounded-md bg-primary text-primary-foreground text-sm font-medium transition-colors hover:bg-primary/90 active:scale-[0.99] sm:h-9 sm:px-4"
           >
             Input Revenue
@@ -1640,7 +1647,10 @@ function FinancePage() {
           {canEdit && (
             <button
               type="button"
-              onClick={() => setExpenseModalOpen(true)}
+              onClick={() => {
+                setFormDate("");
+                setExpenseModalOpen(true);
+              }}
               className="h-11 rounded-md border text-sm font-medium transition-colors hover:bg-muted active:scale-[0.99] sm:h-9 sm:px-4"
             >
               Input Pengeluaran
@@ -1808,27 +1818,28 @@ function FinancePage() {
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-end sm:gap-3">
             <div className="w-full space-y-1 sm:w-auto">
               <label className="text-xs text-muted-foreground">Dari</label>
-              <input
-                type="date"
+              <DateInput
                 value={harianDateFrom}
-                onChange={(e) => {
-                  setHarianDateFrom(e.target.value);
-                  if (harianDateTo && e.target.value > harianDateTo) {
-                    setHarianDateTo(e.target.value);
+                onChange={(iso) => {
+                  setHarianDateFrom(iso);
+                  if (harianDateTo && iso > harianDateTo) {
+                    setHarianDateTo(iso);
                   }
                 }}
+                max={harianDateTo || undefined}
                 aria-label="Tanggal awal"
+                calendarLabel="Buka kalender untuk tanggal awal"
                 className="block h-10 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:w-auto sm:text-sm"
               />
             </div>
             <div className="w-full space-y-1 sm:w-auto">
               <label className="text-xs text-muted-foreground">Sampai</label>
-              <input
-                type="date"
+              <DateInput
                 value={harianDateTo}
-                onChange={(e) => setHarianDateTo(e.target.value)}
+                onChange={setHarianDateTo}
                 min={harianDateFrom || undefined}
                 aria-label="Tanggal akhir"
+                calendarLabel="Buka kalender untuk tanggal akhir"
                 className="block h-10 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:w-auto sm:text-sm"
               />
             </div>
@@ -2656,10 +2667,12 @@ function FinancePage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Tanggal</label>
-              <input
+              <DateInput
                 name="date"
-                type="date"
+                value={formDate}
+                onChange={setFormDate}
                 required
+                calendarLabel="Buka kalender untuk tanggal"
                 className="h-11 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:text-sm"
               />
             </div>
@@ -2754,10 +2767,12 @@ function FinancePage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Tanggal</label>
-              <input
+              <DateInput
                 name="date"
-                type="date"
+                value={formDate}
+                onChange={setFormDate}
                 required
+                calendarLabel="Buka kalender untuk tanggal"
                 className="h-11 w-full rounded-md border border-input bg-background px-3 text-base sm:h-9 sm:text-sm"
               />
             </div>

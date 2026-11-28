@@ -11,6 +11,7 @@ import { usePageTitle } from "#/hooks/usePageTitle";
 import DataTable, { type Column } from "#/components/ui/DataTable";
 import Modal from "#/components/ui/Modal";
 import { Button } from "#/components/ui/button";
+import DateInput from "#/components/DateInput";
 import {
   getYieldConversions,
   createYieldConversion,
@@ -1092,13 +1093,13 @@ function YieldTrackingPage() {
 
             <div className="space-y-2">
               <label className="text-sm font-medium">Tanggal Produksi</label>
-              <input
-                type="date"
+              <DateInput
                 name="productionDate"
                 value={productionDate}
                 max={serverToday}
-                onChange={(e) => setProductionDate(e.target.value)}
+                onChange={(iso) => setProductionDate(iso)}
                 className="h-10 md:h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                calendarLabel="Buka kalender untuk tanggal produksi"
               />
             </div>
 
