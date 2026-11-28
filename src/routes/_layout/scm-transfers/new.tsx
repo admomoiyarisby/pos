@@ -342,8 +342,8 @@ function NewMutasiPage() {
         )}
 
         {/* Outside the receiver's catalog. Warning only — the transfer still
-            submits. Delivering it creates stock the receiver never counts, and
-            the stock opname later marks each such line "di luar katalog". */}
+            submits. Delivering it creates stock the receiver never counts: the
+            stock opname hard-excludes it (ADR 0037). */}
         {itemsOutsideCatalog.length > 0 && (
           <div className="rounded-md bg-warning/10 border border-warning/30 px-4 py-3 text-sm">
             <p className="font-medium text-warning flex items-center gap-1.5">
@@ -352,9 +352,8 @@ function NewMutasiPage() {
             </p>
             <p className="text-warning/80 mt-1">
               Cabang penerima bertanda nonaktif untuk bahan berikut di “Tampil di Cabang”. Cabang
-              akan memegangnya, tetapi bahan tersebut tidak masuk katalog cabang dan ditandai{" "}
-              <span className="font-medium">di luar katalog</span> di lembar opname. Mutasi tetap
-              bisa dilanjutkan.
+              akan memegangnya, tetapi bahan tersebut tidak akan muncul di lembar opname cabang.
+              Mutasi tetap bisa dilanjutkan.
             </p>
             <ul className="mt-1 text-warning/80 list-disc list-inside">
               {itemsOutsideCatalog.map((w) => (

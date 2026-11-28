@@ -1,12 +1,12 @@
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
-import { branches, ingredients, inventory, ingredientBranches } from "#/db/schema";
+import { and, eq, inArray, type SQL } from "drizzle-orm";
+import { branches, ingredients, ingredientBranches, stockOpnameItems } from "#/db/schema";
 import { db } from "./db";
 import { branchVisibleClause } from "./branch-visibility";
 
 /**
  * "Which ingredients are in ONE branch's catalog" — the ONE definition.
  *
- * Before this module the question was answered in four places: the stock
+ * Before this module the question was answered in several places: the stock
  * opname trigger (flag gate + allow-list), the opname detail and print markers
  * (flag only), and the ingredient-master gap report (flag only). They drifted,
  * which is how a transfer could deliver an item the receiver never counts.
@@ -20,12 +20,11 @@ import { branchVisibleClause } from "./branch-visibility";
  *   1. `ingredients.is_branch_visible = true` — the branch-level flag
  *   2. the `ingredient_branches` allow-list for this branch
  *
- * SCOPE NOTE — the one deliberate asymmetry. The allow-list half is only
- * evaluable in SQL. `isOutsideBranchCatalog` and the gap report use the FLAG
- * half alone, because each runs per row without a query. Consequence: an item
- * flagged TRUE but restricted away by the allow-list sits outside the catalog
- * while showing no marker (4 live lines at the time of writing). Closing that
- * needs a per-row link lookup; both call sites document it.
+ * Stock Opname is a HARD gate: every SO read and write path resolves its lines
+ * through this clause (via `stockOpnameCatalogItemIds`), so an item the branch
+ * does not name here can neither appear on the sheet nor move stock. The
+ * write-side warnings in `outsideBranchCatalogItems` remain advisory — they
+ * report a movement before stock lands, but do not refuse a legitimate one.
  */
 export function branchCatalogClause(opts: {
   branchId: string;
@@ -45,26 +44,32 @@ export function branchCatalogClause(opts: {
 }
 
 /**
- * Read-time counterpart of `branchCatalogClause` for the flag half only — no
- * query, no link lookup. TRUE when the branch is an Outlet and the ingredient
- * is flagged out of the branch catalog, i.e. the line is here because the
- * branch holds it, not because the catalog names it.
+ * Which lines of an existing opname the branch is allowed to see and apply.
+ *
+ * The trigger writes a snapshot, but the hard guard is evaluated against the
+ * CURRENT catalog: an ingredient flagged off (or unlinked) after the sheet was
+ * triggered must disappear from the detail, the printout, the approval preview
+ * and realize together. Filtering only the view would leave a line that moves
+ * stock unseen — the exact failure the snapshot rule was meant to prevent.
+ *
+ * A Central branch has no catalog gate, so every line is returned.
  */
-export function isOutsideBranchCatalog(
-  branchType: string | null | undefined,
-  isBranchVisible: boolean | null | undefined,
-): boolean {
-  return branchType === "Outlet" && isBranchVisible === false;
-}
-
-/**
- * "This branch holds stock for this ingredient." Stock records are written by a
- * sale, a delivery, a transfer, waste, yield, or a manual adjustment, and none
- * of those paths reads the catalog flag — so holding and catalog membership are
- * independent facts, and this is the predicate for the first one.
- */
-export function heldAtBranchClause(branchId: string): SQL {
-  return sql`exists (select 1 from ${inventory} where ${inventory.ingredientId} = ${ingredients.id} and ${inventory.branchId} = ${branchId})`;
+export async function stockOpnameCatalogItemIds(
+  soId: string,
+  branchId: string,
+): Promise<Set<string>> {
+  const [branch] = await db
+    .select({ type: branches.type })
+    .from(branches)
+    .where(eq(branches.id, branchId))
+    .limit(1);
+  const catalog = branchCatalogClause({ branchId, isOutlet: branch?.type === "Outlet" });
+  const rows = await db
+    .select({ id: stockOpnameItems.id })
+    .from(stockOpnameItems)
+    .innerJoin(ingredients, eq(stockOpnameItems.ingredientId, ingredients.id))
+    .where(and(eq(stockOpnameItems.stockOpnameId, soId), catalog));
+  return new Set(rows.map((r) => r.id));
 }
 
 /**
@@ -76,8 +81,10 @@ export function heldAtBranchClause(branchId: string): SQL {
  * disagreement is reported while it is still free to fix. A Central destination
  * has no catalog gate and returns nothing.
  *
- * WARN, NEVER BLOCK: every production case of this shape was a legitimate
- * movement ("stock awal"), so a gate would have stopped real work.
+ * WARN, NEVER BLOCK on the write side: every production case of this shape was
+ * a legitimate movement ("stock awal"), so refusing it would have stopped real
+ * work. The Stock Opname read/write side is different — there the same check is
+ * a HARD gate through `stockOpnameCatalogItemIds`.
  */
 export async function outsideBranchCatalogItems(
   branchId: string,

@@ -44,6 +44,14 @@ const dbHolder = vi.hoisted(() => ({
   db: undefined as TestDb | undefined,
 }));
 
+const authHolder = vi.hoisted(() => ({
+  // SAFETY: printUser is assigned only by printHtmlAs, right before a print
+  // call, and cleared in its finally block — so it is an AppUser or undefined
+  // whenever requireAuth reads it. Only the print builder reads the session;
+  // every core takes an explicit user.
+  printUser: undefined as AppUser | undefined,
+}));
+
 vi.mock("#/lib/server/db", () => ({
   get db() {
     if (!dbHolder.db) throw new Error("db holder not initialized — beforeAll must run first");
@@ -52,9 +60,10 @@ vi.mock("#/lib/server/db", () => ({
 }));
 
 // The cores take an explicit user argument, so `requireAuth()` / `requireRole()`
-// (and the better-auth instance they pull in) is never needed in this test.
+// (and the better-auth instance they pull in) is never needed by them.
 vi.mock("#/lib/server/auth", () => ({
   requireAuth: async () => {
+    if (authHolder.printUser) return authHolder.printUser;
     throw new Error("requireAuth should not be called — cores receive an explicit user");
   },
   requireRole: async () => {
@@ -161,6 +170,16 @@ async function soStatus(id: string): Promise<{ status: string; realizedAt: Date 
   return row;
 }
 
+/** The print builder is the one path that still needs a session user. */
+async function printHtmlAs(soId: string, user: AppUser): Promise<string> {
+  authHolder.printUser = user;
+  try {
+    return await inv.buildStockOpnamePrintHtml(soId);
+  } finally {
+    authHolder.printUser = undefined;
+  }
+}
+
 /** First SO item of an opname, optionally scoped to one ingredient.
  *
  *  The SO item list is the whole catalog, so an opname carries every catalog
@@ -180,6 +199,15 @@ async function firstItem(soId: string, ingredientId?: string) {
     .limit(1);
   if (!row) throw new Error(`no items for SO ${soId}`);
   return row;
+}
+
+/** Count the SO item rows a trigger produced, from any describe block. */
+async function countSoItems(soId: string): Promise<number> {
+  const rows = await db
+    .select({ id: schema.stockOpnameItems.id })
+    .from(schema.stockOpnameItems)
+    .where(eq(schema.stockOpnameItems.stockOpnameId, soId));
+  return rows.length;
 }
 
 beforeAll(async () => {
@@ -529,6 +557,126 @@ describe("Stock opname — state guards", () => {
       "Stock Opname tidak ditemukan",
     );
   });
+});
+
+describe("Stock opname — hard catalog guard on every path", () => {
+  it.skipIf(!hasTestDatabaseUrl)(
+    "counts on an out-of-catalog line are ignored by submit, recount, approve and realize",
+    async () => {
+      const outlet = await seedBranch(uniq("SO-HARD"), "Outlet");
+      const catalogCode = uniq("SO-HARD-IN");
+      const inCatalog = await seedIngredient(catalogCode, { isBranchVisible: true });
+      const outsideCode = uniq("SO-HARD-OUT");
+      const outside = await seedIngredient(outsideCode, { isBranchVisible: false });
+      await seedInventory(outlet, inCatalog, 10);
+      await seedInventory(outlet, outside, 20);
+
+      const ba = await seedUser("branch_admin", outlet);
+      const am = await seedUser("area_manager", undefined, [outlet]);
+      const superAdmin = await seedUser("super_admin");
+
+      const so = await inv.triggerStockOpnameCore(ba, { branchId: outlet, date: "2026-08-25" });
+      // A fresh sheet has only the catalog line, despite the stock held outside.
+      expect(await countSoItems(so.id)).toBe(1);
+      await expect(firstItem(so.id, outside)).rejects.toThrow("no items for SO");
+
+      // Simulate a line from an older, soft-guard sheet that counted the
+      // flagged-out ingredient. The row is still in the DB and still counted,
+      // but it is no longer in this branch's catalog.
+      await db.insert(schema.stockOpnameItems).values({
+        stockOpnameId: so.id,
+        ingredientId: outside,
+        systemStock: 20,
+        physicalStock: 4,
+        variance: -16,
+        countedAt: new Date(),
+      });
+      const outsideLine = await firstItem(so.id, outside);
+      const catalogLine = await firstItem(so.id, inCatalog);
+
+      // Both write paths must ignore a client that still sends that item id.
+      await inv.submitStockOpnameCore(ba, {
+        soId: so.id,
+        items: [
+          { itemId: outsideLine.id, physicalStock: 7 },
+          { itemId: catalogLine.id, physicalStock: 8 },
+        ],
+      });
+      let stored = await firstItem(so.id, outside);
+      expect(stored.physicalStock).toBe(4);
+      expect(stored.countedAt).toEqual(outsideLine.countedAt);
+
+      await inv.markStockOpnameInvestigationCore(am, { soId: so.id });
+      await inv.updateStockOpnameCountsCore(ba, {
+        soId: so.id,
+        items: [
+          { itemId: outsideLine.id, physicalStock: 9 },
+          { itemId: catalogLine.id, physicalStock: 8 },
+        ],
+      });
+      stored = await firstItem(so.id, outside);
+      expect(stored.physicalStock).toBe(4);
+
+      // The approval preview covers only catalog lines.
+      const approved = await inv.approveStockOpnameCore(am, { soId: so.id });
+      expect(approved.changes.map((c) => c.ingredientId)).toEqual([inCatalog]);
+
+      // The printout drops the legacy line and carries no outside-catalog
+      // suffix or footnote.
+      const html = await printHtmlAs(so.id, ba);
+      expect(html).toContain(catalogCode);
+      expect(html).not.toContain(outsideCode);
+      expect(html).not.toContain("di luar katalog");
+      expect(html).not.toContain("Bahan tetap dihitung");
+
+      // Realize applies only the catalog count; the flagged-out stock stays 20.
+      const realized = await inv.realizeStockOpnameCore(superAdmin, { soId: so.id });
+      expect(realized.itemsAdjusted).toBe(1);
+      expect(await getStock(outlet, inCatalog)).toBe(8);
+      expect(await getStock(outlet, outside)).toBe(20);
+      expect(
+        await db
+          .select()
+          .from(schema.stockLedger)
+          .where(
+            and(
+              eq(schema.stockLedger.branchId, outlet),
+              eq(schema.stockLedger.ingredientId, outside),
+            ),
+          ),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.skipIf(!hasTestDatabaseUrl)(
+    "the blank-submit guard ignores a counted out-of-catalog line",
+    async () => {
+      const outlet = await seedBranch(uniq("SO-BL"), "Outlet");
+      const inCatalog = await seedIngredient(uniq("SO-BL-IN"), { isBranchVisible: true });
+      const outside = await seedIngredient(uniq("SO-BL-OUT"), { isBranchVisible: false });
+      await seedInventory(outlet, inCatalog, 10);
+      await seedInventory(outlet, outside, 5);
+
+      const ba = await seedUser("branch_admin", outlet);
+      const am = await seedUser("area_manager", undefined, [outlet]);
+      const so = await inv.triggerStockOpnameCore(ba, { branchId: outlet, date: "2026-08-25" });
+      await db.insert(schema.stockOpnameItems).values({
+        stockOpnameId: so.id,
+        ingredientId: outside,
+        systemStock: 5,
+        physicalStock: 3,
+        variance: -2,
+        countedAt: new Date(),
+      });
+
+      // The only counted line is outside the catalog; an uncounted catalog line
+      // is still present, so approval must report "nothing filled in".
+      await expect(inv.approveStockOpnameCore(am, { soId: so.id })).rejects.toThrow(
+        "Belum ada stok fisik yang diisi",
+      );
+      expect((await soStatus(so.id)).status).toBe("Triggered");
+    },
+  );
 });
 
 describe("Stock opname — partial counting (fields not filled keep their stock)", () => {
@@ -1044,25 +1192,17 @@ describe("Stock opname — trigger item list scope (why 'trigger SO cuma 35 item
   );
 
   it.skipIf(!hasTestDatabaseUrl)(
-    "outlet branches only SO their catalog (isBranchVisible); central SOs everything",
+    "an outlet's SO is strictly its catalog; central SOs every countable item",
     async () => {
       const central = await seedBranch(uniq("SO-CT"), "Central");
       const outlet = await seedBranch(uniq("SO-OT"), "Outlet");
 
-      // Visible (catalog) ingredient — stocked at both branches. NB: the
-      // schema default is isBranchVisible=false, so catalog membership must be
-      // set explicitly — exactly the flag that decides an Outlet SO's scope.
-      const visible = await seedIngredient(uniq("SO-VIS"));
-      await db
-        .update(schema.ingredients)
-        .set({ isBranchVisible: true })
-        .where(eq(schema.ingredients.id, visible));
-      // Central-only (non-catalog) ingredient — stocked at both branches.
-      const centralOnly = await seedIngredient(uniq("SO-CENT"));
-      await db
-        .update(schema.ingredients)
-        .set({ isBranchVisible: false })
-        .where(eq(schema.ingredients.id, centralOnly));
+      // Catalog member — stocked at both branches. NB: the schema default is
+      // isBranchVisible=false, so catalog membership must be set explicitly.
+      const visible = await seedIngredient(uniq("SO-VIS"), { isBranchVisible: true });
+      // Central-only ingredient — stocked at both branches, flagged out of the
+      // outlet catalog.
+      const centralOnly = await seedIngredient(uniq("SO-CENT"), { isBranchVisible: false });
 
       await seedInventory(central, visible, 10);
       await seedInventory(central, centralOnly, 20);
@@ -1079,43 +1219,41 @@ describe("Stock opname — trigger item list scope (why 'trigger SO cuma 35 item
       });
       expect(await soItemCount(centralSo.id)).toBe(2);
 
-      // Outlet SO: the catalog gate decides which items are CATALOG members,
-      // but the sheet also counts everything the outlet physically holds —
-      // including the two flagged-out ingredients below. Stock held outside
-      // the catalog is counted, not dropped.
-      const neverCataloged = await seedIngredient(uniq("SO-NEW"));
+      // Outlet SO: only the branch catalog. The old soft guard added stock the
+      // outlet physically held but had flagged out, with a marker; the hard
+      // guard leaves those lines off the sheet entirely.
+      const neverCataloged = await seedIngredient(uniq("SO-NEW"), { isBranchVisible: false });
       await seedInventory(outlet, neverCataloged, 9);
       const outletSo = await inv.triggerStockOpnameCore(outletBa, {
         branchId: outlet,
         date: "2026-08-25",
       });
-      expect(await soItemCount(outletSo.id)).toBe(3);
+      expect(await soItemCount(outletSo.id)).toBe(1);
       const outletItems = await db
         .select({ ingredientId: schema.stockOpnameItems.ingredientId })
         .from(schema.stockOpnameItems)
         .where(eq(schema.stockOpnameItems.stockOpnameId, outletSo.id));
-      expect(outletItems.map((i) => i.ingredientId).sort()).toEqual(
-        [visible, centralOnly, neverCataloged].sort(),
-      );
+      expect(outletItems.map((i) => i.ingredientId)).toEqual([visible]);
+      await expect(firstItem(outletSo.id, centralOnly)).rejects.toThrow("no items for SO");
+      await expect(firstItem(outletSo.id, neverCataloged)).rejects.toThrow("no items for SO");
 
-      // The two flagged-out lines are marked as outside the branch catalog.
+      // The detail carries only the catalog line. The marker fields are gone.
       const outletDetail = await inv.getStockOpnameDetailCore(outletBa, { id: outletSo.id });
-      const marked =
-        outletDetail?.items.filter((i) => i.outsideBranchCatalog).map((i) => i.ingredientId) ?? [];
-      expect(marked.sort()).toEqual([centralOnly, neverCataloged].sort());
-      expect(outletDetail?.outsideCatalogCount).toBe(2);
+      expect(outletDetail?.items.map((i) => i.ingredientId)).toEqual([visible]);
+      expect(outletDetail?.totalCount).toBe(1);
+      expect(outletDetail?.countedCount).toBe(0);
+      expect(outletDetail).not.toHaveProperty("outsideCatalogCount");
+      expect(outletDetail?.items[0]).not.toHaveProperty("outsideBranchCatalog");
 
-      // Catalog membership decides the sheet, not the stock records: an outlet
-      // item the branch has never received is on the sheet at systemStock 0
-      // instead of being silently absent. Its line is a real count line — the
-      // counter writes what they find on the shelf, including nothing.
+      // Catalog membership decides the sheet, not the stock records: a catalog
+      // item the branch has never received is still on the sheet at 0.
       const neverStocked = await seedIngredient(uniq("SO-NOSTOCK"), { isBranchVisible: true });
       const outletSo2 = await inv.triggerStockOpnameCore(outletBa, {
         branchId: outlet,
         date: "2026-08-26",
       });
-      // Catalog member (no stock) + the three already present + the new one.
-      expect(await soItemCount(outletSo2.id)).toBe(4);
+      // The catalog member (no stock) plus the one already present.
+      expect(await soItemCount(outletSo2.id)).toBe(2);
       const noStockLine = await firstItem(outletSo2.id, neverStocked);
       expect(noStockLine.systemStock).toBe(0);
       expect(noStockLine.countedAt).toBeNull();
@@ -1223,66 +1361,71 @@ describe("Stock opname — trigger item list scope (why 'trigger SO cuma 35 item
   );
 
   it.skipIf(!hasTestDatabaseUrl)(
-    "the detail view is a snapshot — later master-data changes do not drop counted lines",
+    "the detail view filters against the current catalog — flagged-out counted lines disappear",
     async () => {
-      // The detail page used to re-apply the trigger's catalog filters
-      // (`isBranchVisible`, `status <> 'Deleted'`) on every read. A line then
-      // vanished from the page as soon as the ingredient was flagged off or
-      // soft-deleted — while `realize` still applies that same counted row (its
-      // query never had the filters). A count the user cannot see must not move
-      // stock, so the read must report exactly what the trigger wrote.
+      // The old snapshot contract kept every line the trigger wrote, even after
+      // an ingredient left the branch catalog — so the page showed a count that
+      // the hard guard no longer applies. Every read now resolves its lines
+      // through the CURRENT catalog: a line triggered while in catalog is
+      // dropped when the flag is turned off.
       const branch = await seedBranch(uniq("SO-SNAP"), "Outlet");
       const stocked = await seedIngredient(uniq("SO-SNAP-STK"), { isBranchVisible: true });
       await seedInventory(branch, stocked, 10);
-      // A catalog item never stocked here — the case that motivated reading the
-      // item list from the catalog in the first place.
-      const zeroLine = await seedIngredient(uniq("SO-SNAP-ZERO"), { isBranchVisible: true });
+      const removed = await seedIngredient(uniq("SO-SNAP-ZERO"), { isBranchVisible: true });
+      await seedInventory(branch, removed, 6);
+      // A third catalog item stays visible so the sheet can still be approved.
+      const kept = await seedIngredient(uniq("SO-SNAP-KEEP"), { isBranchVisible: true });
+      await seedInventory(branch, kept, 5);
 
       const ba = await seedUser("branch_admin", branch);
       const so = await inv.triggerStockOpnameCore(ba, { branchId: branch, date: "2026-08-25" });
 
-      // Count both lines: the stocked one at 8, the never-stocked one at 0.
+      // Count all three lines before master data moves.
       await inv.submitStockOpnameCore(ba, {
         soId: so.id,
         items: [
           { itemId: (await firstItem(so.id, stocked)).id, physicalStock: 8 },
-          { itemId: (await firstItem(so.id, zeroLine)).id, physicalStock: 0 },
+          { itemId: (await firstItem(so.id, removed)).id, physicalStock: 0 },
+          { itemId: (await firstItem(so.id, kept)).id, physicalStock: 4 },
         ],
       });
 
-      // Master data moves under the opname: the item leaves the branch catalog
-      // and the other one is tombstoned.
+      // Both items leave the branch catalog: one flag flipped, the other
+      // tombstoned and flagged off as well (the catalog gate reads the flag).
       await db
         .update(schema.ingredients)
         .set({ isBranchVisible: false })
         .where(eq(schema.ingredients.id, stocked));
       await db
         .update(schema.ingredients)
-        .set({ status: "Deleted" })
-        .where(eq(schema.ingredients.id, zeroLine));
+        .set({ isBranchVisible: false, status: "Deleted" })
+        .where(eq(schema.ingredients.id, removed));
 
-      // A supervisor (non-blind) reads the opname.
+      // A supervisor (non-blind) reads the older opname.
       const am = await seedUser("area_manager", undefined, [branch]);
       const detail = await inv.getStockOpnameDetailCore(am, { id: so.id });
 
-      // Both counted lines survive, with their names still resolvable.
-      expect(detail?.totalCount).toBe(2);
-      const names = detail?.items.map((i) => i.ingredientName) ?? [];
-      expect(names.some((n) => n?.includes("SO-SNAP-STK"))).toBe(true);
-      expect(names.some((n) => n?.includes("SO-SNAP-ZERO"))).toBe(true);
-      expect(detail?.countedCount).toBe(2);
-      // The snapshot values are intact — the view did not re-read the catalog.
-      expect(detail?.items.find((i) => i.ingredientId === stocked)?.systemStock).toBe(10);
-      expect(detail?.items.find((i) => i.ingredientId === stocked)?.physicalStock).toBe(8);
-      expect(detail?.items.find((i) => i.ingredientId === zeroLine)?.systemStock).toBe(0);
+      // Only the still-visible counted line remains, in every count.
+      expect(detail?.items.map((i) => i.ingredientId)).toEqual([kept]);
+      expect(detail?.totalCount).toBe(1);
+      expect(detail?.countedCount).toBe(1);
+      expect(detail).not.toHaveProperty("outsideCatalogCount");
+      expect(detail?.items[0]).not.toHaveProperty("outsideBranchCatalog");
+      const ids = detail?.items.map((i) => i.ingredientId) ?? [];
+      expect(ids).not.toContain(stocked);
+      expect(ids).not.toContain(removed);
 
-      // And realize still applies both counts, so the view and the writer agree.
-      await inv.approveStockOpnameCore(am, { soId: so.id });
+      // Approve and realize sign off on the visible line only. The older
+      // counted lines never move stock — the flagged-out one stays at 10, the
+      // tombstoned one at 6.
+      const approved = await inv.approveStockOpnameCore(am, { soId: so.id });
+      expect(approved.changes.map((c) => c.ingredientId)).toEqual([kept]);
       const superAdmin = await seedUser("super_admin");
       const realized = await inv.realizeStockOpnameCore(superAdmin, { soId: so.id });
-      expect(realized.itemsAdjusted).toBe(2);
-      expect(await getStock(branch, stocked)).toBe(8);
-      expect(await getStock(branch, zeroLine)).toBe(0);
+      expect(realized.itemsAdjusted).toBe(1);
+      expect(await getStock(branch, stocked)).toBe(10);
+      expect(await getStock(branch, removed)).toBe(6);
+      expect(await getStock(branch, kept)).toBe(4);
     },
   );
 });

@@ -27,6 +27,13 @@ import type { AppUser, UserRole } from "./auth";
  *   ( branch.type <> 'Outlet' OR ingredients.is_branch_visible )
  *   AND the ingredient_branches allow-list for this branch
  *
+ * Stock Opname is a HARD gate now: stock a branch physically holds outside that
+ * catalog is NEVER added to its sheet, shown in the detail, printed, counted on
+ * write, or applied by realize. The old `outsideBranchCatalog` marker and
+ * `outsideCatalogCount` fields are gone — the detail resolves lines against the
+ * CURRENT catalog on every read, so a line triggered before a flag was turned
+ * off disappears from it (and from approve/realize).
+ *
  * The `countable` / `Deleted` halves are not drift: ADR 0001 decision 6 makes
  * them opname-only rules, and ADR 0009 makes `Deleted` a tombstone. The flag
  * gate and the link clause ARE catalog scope, so they must match everywhere.
@@ -177,7 +184,7 @@ beforeAll(async () => {
 
 describe("branch catalog parity — every branch-scoped read must agree", () => {
   it.skipIf(!hasTestDatabaseUrl)(
-    "an outlet's stock opname counts its catalog AND everything it physically holds",
+    "an outlet's SO is strictly its catalog, even for stock it physically holds",
     async () => {
       const outlet = await seedBranch(uniq("CP-OUT"), "Outlet");
       const otherOutlet = await seedBranch(uniq("CP-OTHR"), "Outlet");
@@ -186,22 +193,22 @@ describe("branch catalog parity — every branch-scoped read must agree", () => 
       const inCatalog = await seedIngredient(uniq("CP-IN"), { isBranchVisible: true });
       // Catalog member, never received at this branch: a real count line at 0.
       const neverStocked = await seedIngredient(uniq("CP-NOSTK"), { isBranchVisible: true });
-      // Flagged out of the catalog, never stocked here: NOT counted.
+      // Flagged out of the catalog, never stocked here: not counted.
       const flaggedOutNotHeld = await seedIngredient(uniq("CP-FALSN"), {
         isBranchVisible: false,
       });
-      // Flagged out of the catalog, but the branch HOLDS it: counted + marked.
+      // Flagged out of the catalog, but the branch HOLDS it: still NOT counted.
+      // The hard gate never widens the sheet to physical stock.
       const flaggedOutHeld = await seedIngredient(uniq("CP-FALSE"), { isBranchVisible: false });
       await seedInventory(outlet, flaggedOutHeld, 12);
       // Catalog member, unrestricted by links.
       const unrestricted = await seedIngredient(uniq("CP-UNR"), { isBranchVisible: true });
-      // Catalog member whose allow-list names a DIFFERENT branch. It IS held
-      // here so it is still counted, but its flag is TRUE: counted WITHOUT a
-      // marker. Documented edge: the marker reports the flag, not the link.
+      // Flag TRUE, but the allow-list names a DIFFERENT branch. It is held here,
+      // yet it is outside this outlet's catalog — so it is not counted either.
       const linkedAway = await seedIngredient(uniq("CP-AWAY"), { isBranchVisible: true });
       await seedBranchLinks(linkedAway, [otherOutlet]);
       await seedInventory(outlet, linkedAway, 3);
-      // Catalog member whose allow-list names THIS branch.
+      // Catalog member whose allow-list names THIS branch: counted.
       const linkedHere = await seedIngredient(uniq("CP-HERE"), { isBranchVisible: true });
       await seedBranchLinks(linkedHere, [outlet]);
       // Excluded by the opname-only rules, not by catalog scope.
@@ -213,7 +220,7 @@ describe("branch catalog parity — every branch-scoped read must agree", () => 
         isBranchVisible: true,
         countable: false,
       });
-      // Flagged out, held here, but caught by an opname-only rule.
+      // Flagged out and held here, but also caught by an opname-only rule.
       const nonCountableHeld = await seedIngredient(uniq("CP-NCTH"), {
         isBranchVisible: false,
         countable: false,
@@ -225,8 +232,8 @@ describe("branch catalog parity — every branch-scoped read must agree", () => 
       });
       await seedInventory(outlet, deletedHeld, 4);
 
-      // Only the held items need a stock record — the catalog half of the scope
-      // must not depend on one.
+      // Stock records are seeded for these held items precisely to prove they
+      // do not widen the count sheet; catalog membership never depends on one.
       for (const ingredientId of [inCatalog, unrestricted, linkedHere]) {
         await seedInventory(outlet, ingredientId, 7);
       }
@@ -234,38 +241,41 @@ describe("branch catalog parity — every branch-scoped read must agree", () => 
       const ba = await seedUser("branch_admin", outlet);
       const so = await inv.triggerStockOpnameCore(ba, { branchId: outlet, date: "2026-08-25" });
 
-      // SO lines = the branch catalog UNION everything the branch holds, minus
-      // the opname-only exclusions (countable, not Deleted).
-      const expected = [
-        inCatalog,
-        neverStocked,
-        unrestricted,
-        linkedHere,
-        linkedAway,
-        flaggedOutHeld,
-      ];
+      // SO lines = branch catalog ∩ { countable, not Deleted }. No union with
+      // stock the branch happens to hold.
+      const expected = [inCatalog, neverStocked, unrestricted, linkedHere];
       const lines = await soLineIds(so.id);
       expect(lines).toEqual(expected.sort());
 
-      // The marker names exactly one of them: flagged out of the catalog, but
-      // physically held.
-      const detail = await inv.getStockOpnameDetailCore(ba, { id: so.id });
-      const marked =
-        detail?.items.filter((i) => i.outsideBranchCatalog).map((i) => i.ingredientId) ?? [];
-      expect(marked).toEqual([flaggedOutHeld]);
-      expect(detail?.outsideCatalogCount).toBe(1);
-
-      // Not counted, in any guise.
-      for (const id of [flaggedOutNotHeld, nonCountableHeld, deletedHeld, nonCountable, deleted]) {
+      // Excluded by the flag, the allow-list, countable, or the tombstone —
+      // in every guise, including a real stock record at this branch.
+      for (const id of [
+        flaggedOutNotHeld,
+        flaggedOutHeld,
+        linkedAway,
+        nonCountableHeld,
+        deletedHeld,
+        nonCountable,
+        deleted,
+      ]) {
         expect(lines).not.toContain(id);
       }
 
-      // The held-but-uncatalogued line is a real count line at its real stock.
-      const held = await firstItem(so.id, flaggedOutHeld);
-      expect(held.systemStock).toBe(12);
-      expect(held.countedAt).toBeNull();
-      // The catalog member with no record at all is still a line, at 0.
+      // No marker fields remain. The detail shows the same catalog lines, and
+      // its counts cover only those lines.
+      const detail = await inv.getStockOpnameDetailCore(ba, { id: so.id });
+      expect(detail?.items.map((i) => i.ingredientId).sort()).toEqual(expected);
+      expect(detail?.totalCount).toBe(expected.length);
+      expect(detail?.countedCount).toBe(0);
+      expect(detail).not.toHaveProperty("outsideCatalogCount");
+      for (const item of detail?.items ?? []) {
+        expect(item).not.toHaveProperty("outsideBranchCatalog");
+      }
+
+      // The catalog member with no record at all is still a line, at 0; the
+      // held-but-flagged-out ingredient has no line at all.
       expect((await firstItem(so.id, neverStocked)).systemStock).toBe(0);
+      await expect(firstItem(so.id, flaggedOutHeld)).rejects.toThrow("no SO line");
     },
   );
 

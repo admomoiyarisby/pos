@@ -1,5 +1,11 @@
 # Stock opname item list is the branch catalog
 
+> **Superseded in part by [ADR 0037](0037-stock-opname-catalog-is-a-hard-guard.md).**
+> The "sheet counts what the branch holds" union and its `di luar katalog`
+> marker below are no longer in force: the catalog is now a hard guard on every
+> Stock Opname read and write. The snapshot rule for quantities and the
+> non-blocking write-side warnings still stand.
+
 ## Context
 
 The stock opname (SO) count sheet did not list every item a branch holds. The

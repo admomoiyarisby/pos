@@ -27,7 +27,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { describeDbError } from "./db-errors";
 import { roundQuantity, formatQuantity } from "#/lib/utils";
 import { ensureInventoryRow } from "./sales-data";
-import { branchCatalogClause, heldAtBranchClause, isOutsideBranchCatalog } from "./branch-catalog";
+import { branchCatalogClause, stockOpnameCatalogItemIds } from "./branch-catalog";
 import { assertAdjustmentBranchScope, STOCK_ADJUSTMENT_ROLES } from "./stock-adjustment-scope";
 import { stockOpnameLifecycle } from "#/lib/lifecycles";
 
@@ -148,9 +148,8 @@ export async function getInventoryCore(user: AppUser, data: GetInventoryData) {
   // Outlet branches' list shows the branch (outlet) catalog — same rule as
   // the ingredient master (getIngredients). Central warehouse and management
   // views keep everything. Availability readers opt out via
-  // `includeNonCatalog`; the opname answers the same "catalog or held?"
-  // question with `heldAtBranchClause`, and both must agree that a branch
-  // holding an item can count it AND sell it.
+  // `includeNonCatalog`: holding stock is a fact about the shelf, while the
+  // opname counts only what the branch catalog names (ADR 0037).
   const branchCatalogCondition = data.includeNonCatalog
     ? undefined
     : or(ne(branches.type, "Outlet"), eq(ingredients.isBranchVisible, true));
@@ -602,19 +601,13 @@ export async function triggerStockOpnameCore(
     .limit(1);
   const isOutlet = branch?.type === "Outlet";
 
-  // Scope of the count sheet, in two parts.
-  //
-  // PART 1 — the branch catalog, from the ONE shared definition
+  // The count sheet is the branch catalog, from the ONE shared definition
   // (`branch-catalog.ts`): for an Outlet the flag gate AND the
   // `ingredient_branches` allow-list, for a Central branch nothing at all.
-  //
-  // PART 2 — everything the branch physically holds. Stock records are written
-  // by a movement, and no movement path reads the catalog flag, so a branch can
-  // hold real stock for an item flagged out of its catalog — 6 lines in
-  // production. The old scope dropped them, so the branch never counted stock
-  // it actually had. They are counted now and marked `outsideBranchCatalog`,
-  // which turns the disagreement into something a human can fix.
-  const heldAtBranch = heldAtBranchClause(data.branchId);
+  // Stock the branch happens to hold outside its catalog is excluded by a HARD
+  // guard (ADR 0037) — it cannot be counted, approved or realized here. A
+  // movement may still create that stock; the write-side warnings report it
+  // without refusing a legitimate delivery or adjustment.
   const branchCatalog = branchCatalogClause({ branchId: data.branchId, isOutlet });
 
   const invItems = await db
@@ -627,15 +620,7 @@ export async function triggerStockOpnameCore(
       inventory,
       and(eq(inventory.ingredientId, ingredients.id), eq(inventory.branchId, data.branchId)),
     )
-    .where(
-      and(
-        eq(ingredients.countable, true),
-        ne(ingredients.status, "Deleted"),
-        // Central: every countable item (already includes everything held).
-        // Outlet: the catalog, OR stock the branch physically holds.
-        branchCatalog ? or(branchCatalog, heldAtBranch) : undefined,
-      ),
-    )
+    .where(and(eq(ingredients.countable, true), ne(ingredients.status, "Deleted"), branchCatalog))
     // Stable order so the count sheet (and the multi-row INSERT) is
     // reproducible instead of whatever order Postgres returned the join in.
     .orderBy(ingredients.name);
@@ -805,25 +790,17 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
 
   // Fetch branch name (displayed on the detail page).
   const [branch] = await db
-    .select({ name: branches.name, type: branches.type })
+    .select({ name: branches.name })
     .from(branches)
     .where(eq(branches.id, so.branchId))
     .limit(1);
 
-  // The opname is a SNAPSHOT: the item list is whatever the trigger wrote,
-  // read back verbatim. It is NOT re-filtered against the current master
-  // data. Re-applying `isBranchVisible` / `status <> Deleted` here made a
-  // line vanish from the page, the printout and the summary as soon as the
-  // ingredient was soft-deleted or its flag flipped — while `realize` still
-  // applies that same counted row (its query has no such filter). A count the
-  // user cannot see must not move stock. The trigger decides the scope; the
-  // view only reports it.
-  //
-  // `outsideBranchCatalog` is the ONE thing recomputed rather than snapshotted:
-  // it states the item's *current* catalog status, because its purpose is to
-  // point at a fix the user can make now. An item counted while in-catalog and
-  // flagged out afterwards therefore gains the marker — truthful, and it says
-  // "change this flag now".
+  // The opname stores a snapshot of quantities, but its SCOPE is a hard guard,
+  // not a snapshot: every read and write path resolves the visible lines
+  // through `stockOpnameCatalogItemIds` (ADR 0037). An ingredient flagged off
+  // or unlinked from an Outlet after the trigger therefore disappears from the
+  // detail, the printout, the approval preview and realize together, so a line
+  // the user cannot see can never move stock.
   //
   // Ordered by name so a 60-90 line count sheet is stable across requests
   // (the raw join order is not).
@@ -841,21 +818,14 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
       ingredientCode: ingredients.code,
       ingredientCategory: ingredients.category,
       isNasi: ingredients.isNasi,
-      isBranchVisible: ingredients.isBranchVisible,
     })
     .from(stockOpnameItems)
     .leftJoin(ingredients, eq(stockOpnameItems.ingredientId, ingredients.id))
     .where(eq(stockOpnameItems.stockOpnameId, data.id))
     .orderBy(ingredients.name);
 
-  // Flag the held-but-uncatalogued lines. Computed here, not in the query, so
-  // the rule stays in one readable place and the snapshot read stays verbatim.
-  // The shared helper is the one definition; the SO uses its flag half because
-  // the read cannot evaluate the allow-list per row.
-  const lines = items.map((i) => ({
-    ...i,
-    outsideBranchCatalog: isOutsideBranchCatalog(branch?.type, i.isBranchVisible),
-  }));
+  const allowed = await stockOpnameCatalogItemIds(data.id, so.branchId);
+  const lines = items.filter((i) => allowed.has(i.id));
 
   // Access check for admin_pusat - can only view Central Warehouse SOs
   if (user.role === "admin_pusat") {
@@ -990,9 +960,8 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
     isBlind,
     summary,
     drift,
-    outsideCatalogCount: lines.filter((i) => i.outsideBranchCatalog).length,
-    countedCount: items.filter((i) => i.countedAt !== null).length,
-    totalCount: items.length,
+    countedCount: lines.filter((i) => i.countedAt !== null).length,
+    totalCount: lines.length,
   };
 }
 
@@ -1041,6 +1010,10 @@ export async function submitStockOpnameCore(
   const counts = new Map(
     data.items.map((item) => [item.itemId, normalizePhysicalCount(item.physicalStock)]),
   );
+  // Hard guard: a client cannot submit a count for a line the branch catalog
+  // does not name, even if an older sheet still carries it.
+  const allowed = await stockOpnameCatalogItemIds(data.soId, oldSo.branchId);
+  const items = data.items.filter((item) => allowed.has(item.itemId));
 
   await db.transaction(async (tx) => {
     // Claim the header first: two simultaneous submits then serialise, and the
@@ -1053,7 +1026,7 @@ export async function submitStockOpnameCore(
       .returning();
     if (!claimed) throw new Error("Stock opname sudah diproses oleh pengguna lain");
 
-    for (const item of data.items) {
+    for (const item of items) {
       const [soItem] = await tx
         .select()
         .from(stockOpnameItems)
@@ -1093,7 +1066,7 @@ export async function submitStockOpnameCore(
     status: newStatus,
   });
 
-  return { success: true, status: newStatus, counted: data.items.length };
+  return { success: true, status: newStatus, counted: items.length };
 }
 
 export const markStockOpnameInvestigation = createServerFn({ method: "POST" })
@@ -1206,10 +1179,15 @@ export async function approveStockOpnameCore(
 
   const oldSo = { ...so };
 
-  const items = await db
+  const allItems = await db
     .select()
     .from(stockOpnameItems)
     .where(eq(stockOpnameItems.stockOpnameId, data.soId));
+  // Hard guard: a line outside the branch catalog is invisible to this SO and
+  // is never signed off or realized, even when it was written by an older
+  // trigger before the ingredient was flagged out.
+  const allowed = await stockOpnameCatalogItemIds(data.soId, so.branchId);
+  const items = allItems.filter((i) => allowed.has(i.id));
 
   // Blank-submit guard (FRD §4.3 pattern 1): never approve an SO where no
   // field was ever filled — approving one would be a no-op at best. countedAt
@@ -1339,12 +1317,14 @@ export async function approveStockOpnameCore(
     type: "info",
   });
 
-  // Also notify area managers if there was significant variance
+  // Also notify area managers if there was significant variance. Only lines
+  // inside the branch catalog count — the hard guard applies to reports too.
   const soItems = await db
     .select()
     .from(stockOpnameItems)
     .where(eq(stockOpnameItems.stockOpnameId, data.soId));
   const highVariance = soItems.filter((i) => {
+    if (!allowed.has(i.id)) return false;
     const pct = i.variancePercentage ? Number(i.variancePercentage) : 0;
     return pct > 3;
   });
@@ -1420,6 +1400,9 @@ export async function updateStockOpnameCountsCore(
   const counts = new Map(
     data.items.map((item) => [item.itemId, normalizePhysicalCount(item.physicalStock)]),
   );
+  // Hard guard: recounting cannot write a line outside the branch catalog.
+  const allowed = await stockOpnameCatalogItemIds(data.soId, so.branchId);
+  const items = data.items.filter((item) => allowed.has(item.itemId));
 
   await db.transaction(async (tx) => {
     // Lock the header so a recount cannot interleave with submit/approve.
@@ -1433,7 +1416,7 @@ export async function updateStockOpnameCountsCore(
       throw new Error("Stock opname sudah diproses oleh pengguna lain — muat ulang halaman");
     }
 
-    for (const item of data.items) {
+    for (const item of items) {
       const [soItem] = await tx
         .select()
         .from(stockOpnameItems)
@@ -1552,6 +1535,12 @@ export async function realizeStockOpnameCore(user: AppUser, data: { soId: string
     "Stock Opname harus di-approve terlebih dahulu",
   );
 
+  // Hard guard: lines outside the branch catalog are never applied, even when
+  // an older sheet counted them before the ingredient was flagged out. This is
+  // the same set the detail, approval and print paths use, so nothing invisible
+  // can move stock.
+  const allowed = await stockOpnameCatalogItemIds(data.soId, so.branchId);
+
   // Import Nasi conversion
   const { calculateNasiConversion } = await import("./nasi-conversion");
   const { ingredients: ingredientsTable } = await import("#/db/schema");
@@ -1598,8 +1587,9 @@ export async function realizeStockOpnameCore(user: AppUser, data: { soId: string
       .where(eq(stockOpnameItems.stockOpnameId, data.soId));
 
     // Partial opname: only counted items are realized — uncounted items keep
-    // their current stock untouched.
-    const items = allItems.filter((i) => i.countedAt !== null);
+    // their current stock untouched. Out-of-catalog lines are skipped by the
+    // hard guard, even if they carry a count from an older sheet.
+    const items = allItems.filter((i) => i.countedAt !== null && allowed.has(i.id));
 
     // 4. For each counted item, apply the VARIANCE the count found — not the
     // counted absolute. `systemStock` is the trigger-time snapshot, so
@@ -1739,12 +1729,11 @@ export async function buildStockOpnamePrintHtml(soId: string): Promise<string> {
 
   const [branch] = await db.select().from(branches).where(eq(branches.id, so.branchId)).limit(1);
 
-  // The printed sheet is the same SNAPSHOT the detail view shows: exactly the
-  // rows the trigger wrote, with no second master-data filter — an ingredient
-  // flagged off or soft-deleted after the trigger keeps its line, because
-  // realize still applies its count. LEFT JOIN (not INNER) so a row whose
-  // ingredient was hard-deleted still prints instead of silently shrinking
-  // the sheet. Same order as the detail page.
+  // The printed sheet shows exactly the lines the hard guard lets the detail
+  // view and realize see: lines outside the current branch catalog are absent
+  // from all three. LEFT JOIN (not INNER) so a hard-deleted ingredient does not
+  // break the query; the catalog check decides whether its line survives.
+  // Same order as the detail page.
   const items = await db
     .select({
       id: stockOpnameItems.id,
@@ -1754,20 +1743,14 @@ export async function buildStockOpnamePrintHtml(soId: string): Promise<string> {
       physicalStock: stockOpnameItems.physicalStock,
       variance: stockOpnameItems.variance,
       countedAt: stockOpnameItems.countedAt,
-      isBranchVisible: ingredients.isBranchVisible,
     })
     .from(stockOpnameItems)
     .leftJoin(ingredients, eq(stockOpnameItems.ingredientId, ingredients.id))
     .where(eq(stockOpnameItems.stockOpnameId, soId))
     .orderBy(ingredients.name);
 
-  // Same marker as the detail page, through the same shared helper. Printed
-  // as a suffix so a counter working from paper still sees it.
-  const lines = items.map((it) => ({
-    ...it,
-    outsideBranchCatalog: isOutsideBranchCatalog(branch?.type, it.isBranchVisible),
-  }));
-  const outsideCount = lines.filter((l) => l.outsideBranchCatalog).length;
+  const allowed = await stockOpnameCatalogItemIds(soId, so.branchId);
+  const lines = items.filter((it) => allowed.has(it.id));
 
   // Blind SO: branch admins (and admin pusat on the central warehouse) must
   // not see system stock or variance — same rule as getStockOpnameDetail.
@@ -1781,7 +1764,7 @@ export async function buildStockOpnamePrintHtml(soId: string): Promise<string> {
         <tr>
           <td style="text-align:center;">${idx + 1}</td>
           <td>${escapeHtml(it.ingredientCode ?? "")}</td>
-          <td>${escapeHtml(it.ingredientName ?? "")}${it.outsideBranchCatalog ? ' <span style="color:#b45309;font-size:9pt;">[di luar katalog]</span>' : ""}</td>
+          <td>${escapeHtml(it.ingredientName ?? "")}</td>
           ${
             isBlind
               ? `<td style="text-align:right;">${it.countedAt ? formatQuantity(it.physicalStock) : "—"}</td>`
@@ -1829,7 +1812,6 @@ export async function buildStockOpnamePrintHtml(soId: string): Promise<string> {
 </tr></thead>
 <tbody>${rows}</tbody>
 </table>
-${outsideCount > 0 ? `<p style="margin-top:6pt;font-size:9pt;color:#b45309;">[di luar katalog] = ${outsideCount} bahan ada stok di cabang ini tetapi bertanda nonaktif di "Tampil di Cabang". Bahan tetap dihitung. Perbaiki tanda pada halaman bahan.</p>` : ""}
 <div class="signature">
   <div><p>Pencatat,</p><div class="line">( &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; )</div></div>
   <div><p>Mengetahui,</p><div class="line">( &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; )</div></div>

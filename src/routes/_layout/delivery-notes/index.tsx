@@ -541,7 +541,8 @@ function DNPage() {
             </button>
           </div>
           {/* Outside the receiver's catalog: the branch will hold stock it does
-              not count. Warning only — the SJ is still created. */}
+              not count. Warning only — the SJ is still created; the stock
+              opname hard-excludes the line (ADR 0037). */}
           {itemsOutsideCatalog.length > 0 && (
             <div className="rounded-md bg-warning/10 border border-warning/30 px-4 py-3 text-sm">
               <p className="font-medium text-warning flex items-center gap-1.5">
@@ -550,9 +551,8 @@ function DNPage() {
               </p>
               <p className="text-warning/80 mt-1">
                 Cabang penerima bertanda nonaktif untuk bahan berikut di “Tampil di Cabang”. Cabang
-                akan memegangnya, tetapi bahan tersebut tidak masuk katalog cabang dan ditandai{" "}
-                <span className="font-medium">di luar katalog</span> di lembar opname. SJ tetap bisa
-                dibuat.
+                akan memegangnya, tetapi bahan tersebut tidak akan muncul di lembar opname cabang.
+                SJ tetap bisa dibuat.
               </p>
               <ul className="mt-1 text-warning/80 list-disc list-inside">
                 {itemsOutsideCatalog.map((w) => (
