@@ -208,9 +208,9 @@ export const pinAuth = () => ({
 
     /**
      * Login with a non-branch user PIN.
-     * Used for Superadmin, Admin Pusat, Central Kitchen, and Area Manager.
-     * The PIN is individual and globally unique, so entering it directly
-     * identifies the user — no name picker needed.
+     * Used for Superadmin, Admin Pusat, Central Kitchen, Area Manager and
+     * Auditor. The PIN is individual and globally unique, so entering it
+     * directly identifies the user — no name picker needed.
      */
     nonBranchPinLogin: createAuthEndpoint(
       "/non-branch-pin-login",
@@ -236,8 +236,16 @@ export const pinAuth = () => ({
           )
           .limit(1);
 
-        // 2. Validate user exists and is a non-branch role
-        const nonBranchRoles = ["super_admin", "admin_pusat", "central_kitchen", "area_manager"];
+        // 2. Validate user exists and is a user with an individual PIN. An
+        // auditor has no session branchId — it is scoped through assigned
+        // branches — so it must also use this endpoint, never the branch PIN.
+        const nonBranchRoles = [
+          "super_admin",
+          "admin_pusat",
+          "central_kitchen",
+          "area_manager",
+          "auditor",
+        ];
         if (!user || !nonBranchRoles.includes(user.role)) {
           throw APIError.from("UNAUTHORIZED", {
             code: "INVALID_PIN",
