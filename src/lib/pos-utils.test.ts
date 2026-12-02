@@ -8,6 +8,7 @@ import {
   calculateCartCount,
   calculateCartTotal,
   getStockQuantity,
+  modifierDisplayName,
   resolveAppliedVoucher,
 } from "#/lib/pos-utils";
 import type { ActiveRequestRow, AppliedModifier } from "#/lib/pos-utils";
@@ -156,6 +157,19 @@ describe("resolveAppliedVoucher", () => {
 });
 
 describe("applied modifier formatting", () => {
+  it("prefers the alias so ingredient-kind options show the option label", () => {
+    expect(modifierDisplayName("Simple Syrup", "Normal Sugar")).toBe("Normal Sugar");
+  });
+
+  it("falls back to the name when no alias is set", () => {
+    expect(modifierDisplayName("No Sugar", null)).toBe("No Sugar");
+    expect(modifierDisplayName("No Sugar", undefined)).toBe("No Sugar");
+  });
+
+  it("keeps a missing name missing", () => {
+    expect(modifierDisplayName(null, null)).toBeNull();
+  });
+
   const pedas: AppliedModifier = {
     modifierGroupId: "g1",
     modifierGroupName: "Level Pedas",

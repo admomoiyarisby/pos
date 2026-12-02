@@ -184,13 +184,14 @@ function AnalyticsPage() {
     statusBreakdown.some((row) => row.status === status),
   );
   const topSales = analytics?.topSales ?? [];
+  const menuSales = analytics?.menuSales ?? [];
   const topSalesChartData = topSales.map((t) => ({
     recipeId: t.recipeId,
     name: t.name.length > 15 ? t.name.slice(0, 15) + "..." : t.name,
     qty: t.totalQty,
     revenue: t.totalRevenue,
   }));
-  const isPageEmpty = !isPending && !isError && channelData.length === 0 && topSales.length === 0;
+  const isPageEmpty = !isPending && !isError && channelData.length === 0 && menuSales.length === 0;
 
   const channelDonutDefinition = useMemo(() => {
     const slices = pie(channelData, {
@@ -482,7 +483,8 @@ function AnalyticsPage() {
               <div className="rounded-lg border p-4">
                 <h3 className="text-sm font-semibold">Top Sales (Qty)</h3>
                 <p className="mb-4 text-xs text-muted-foreground">
-                  Kuantitas terjual · {range.dateLabel} · {salesStatusScopeCaption(statusScope)}
+                  Kuantitas menu terjual langsung · add-on dihitung di rincian bawah ·{" "}
+                  {range.dateLabel} · {salesStatusScopeCaption(statusScope)}
                 </p>
                 {topSales.length === 0 ? (
                   <ChartEmpty
@@ -533,70 +535,109 @@ function AnalyticsPage() {
               </div>
             )}
 
-            {/* Mobile cards — at md (768px) the fixed 16rem sidebar plus p-6
-                leaves ~464px, less than the table's min-w-[480px], so cards
-                own everything below lg. */}
-            <div className="lg:hidden space-y-2.5 -mx-4 px-4">
-              {topSales.length === 0 ? (
-                <div className="rounded-xl border bg-card p-3.5 shadow-xs text-center text-sm text-muted-foreground">
-                  Belum ada data menu pada rentang ini
+            {/* Full menu breakdown. The chart above stays a top-10 read so its
+                labels remain legible; this table is the complete list the
+                admin reconciles against Data Penjualan. Add-on portions are
+                counted from recipe-kind modifiers, which never become order
+                items of their own (e.g. Ice Tea added to a rice bowl). */}
+            <div>
+              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Rincian Semua Menu</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Langsung = item yang dijual sebagai menu · Add-on = porsi yang terjual lewat
+                    modifier · {range.dateLabel} · {salesStatusScopeCaption(statusScope)}
+                  </p>
                 </div>
-              ) : (
-                topSales.map((item) => (
-                  <div key={item.recipeId} className="rounded-xl border bg-card p-3.5 shadow-xs">
-                    <div className="truncate font-medium">{item.name}</div>
-                    <div className="mt-2.5 grid grid-cols-2 gap-3 border-t pt-2.5">
-                      <div className="min-w-0">
-                        <div className="text-xs text-muted-foreground">Qty Terjual</div>
-                        <div className="mt-0.5 text-sm font-semibold tabular-nums">
-                          {item.totalQty.toLocaleString("id-ID")}
-                        </div>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {menuSales.length.toLocaleString("id-ID")} menu
+                </span>
+              </div>
+
+              {/* Mobile cards — at md (768px) the fixed 16rem sidebar plus p-6
+                  leaves ~464px, less than the table's min-w-[560px], so cards
+                  own everything below lg. */}
+              <div className="lg:hidden space-y-2.5 -mx-4 px-4">
+                {menuSales.length === 0 ? (
+                  <div className="rounded-xl border bg-card p-3.5 shadow-xs text-center text-sm text-muted-foreground">
+                    Belum ada data menu pada rentang ini
+                  </div>
+                ) : (
+                  menuSales.map((item) => (
+                    <div key={item.recipeId} className="rounded-xl border bg-card p-3.5 shadow-xs">
+                      <div className="truncate font-medium">{item.name}</div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        {item.category ?? "Tanpa kategori"}
                       </div>
-                      <div className="min-w-0 text-right">
-                        <div className="text-xs text-muted-foreground">Nilai menu</div>
-                        <div className="mt-0.5 text-sm font-semibold tabular-nums">
-                          {formatRp(item.totalRevenue)}
+                      <div className="mt-2.5 grid grid-cols-3 gap-2 border-t pt-2.5">
+                        <div className="min-w-0">
+                          <div className="text-xs text-muted-foreground">Langsung</div>
+                          <div className="mt-0.5 text-sm font-semibold tabular-nums">
+                            {item.directQty.toLocaleString("id-ID")}
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs text-muted-foreground">Add-on</div>
+                          <div className="mt-0.5 text-sm font-semibold tabular-nums">
+                            {item.addonQty.toLocaleString("id-ID")}
+                          </div>
+                        </div>
+                        <div className="min-w-0 text-right">
+                          <div className="text-xs text-muted-foreground">Total</div>
+                          <div className="mt-0.5 text-sm font-semibold tabular-nums">
+                            {item.totalQty.toLocaleString("id-ID")}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))
-              )}
-            </div>
+                  ))
+                )}
+              </div>
 
-            {/* Desktop table */}
-            <div className="hidden lg:block rounded-md border overflow-x-auto">
-              <table className="w-full text-sm min-w-[480px]">
-                <thead className="border-b bg-muted/50">
-                  <tr>
-                    <th className="px-4 py-3 text-left font-medium">Menu</th>
-                    <th className="px-4 py-3 text-right font-medium">Qty Terjual</th>
-                    <th className="px-4 py-3 text-right font-medium">Nilai Menu</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topSales.length === 0 ? (
+              {/* Desktop table */}
+              <div className="hidden lg:block rounded-md border overflow-x-auto">
+                <table className="w-full text-sm min-w-[560px]">
+                  <thead className="border-b bg-muted/50">
                     <tr>
-                      <td
-                        colSpan={3}
-                        className="px-4 py-8 text-center text-sm text-muted-foreground"
-                      >
-                        Belum ada data menu pada rentang ini
-                      </td>
+                      <th className="px-4 py-3 text-left font-medium">Menu</th>
+                      <th className="px-4 py-3 text-left font-medium">Kategori</th>
+                      <th className="px-4 py-3 text-right font-medium">Langsung</th>
+                      <th className="px-4 py-3 text-right font-medium">Add-on</th>
+                      <th className="px-4 py-3 text-right font-medium">Total Porsi</th>
                     </tr>
-                  ) : (
-                    topSales.map((item) => (
-                      <tr key={item.recipeId} className="border-b">
-                        <td className="px-4 py-3">{item.name}</td>
-                        <td className="px-4 py-3 text-right">
-                          {item.totalQty.toLocaleString("id-ID")}
+                  </thead>
+                  <tbody>
+                    {menuSales.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="px-4 py-8 text-center text-sm text-muted-foreground"
+                        >
+                          Belum ada data menu pada rentang ini
                         </td>
-                        <td className="px-4 py-3 text-right">{formatRp(item.totalRevenue)}</td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      menuSales.map((item) => (
+                        <tr key={item.recipeId} className="border-b">
+                          <td className="px-4 py-3">{item.name}</td>
+                          <td className="px-4 py-3 text-muted-foreground">
+                            {item.category ?? "-"}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            {item.directQty.toLocaleString("id-ID")}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            {item.addonQty.toLocaleString("id-ID")}
+                          </td>
+                          <td className="px-4 py-3 text-right font-medium tabular-nums">
+                            {item.totalQty.toLocaleString("id-ID")}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             {/* Hourly Heatmap */}

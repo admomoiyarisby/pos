@@ -8,7 +8,10 @@ import {
   orders,
   orderItems,
   recipes,
+  categories,
   ingredients,
+  orderItemModifiers,
+  modifierRecipes,
   periodLogs,
   periodBalances,
   stockOpnames,
@@ -1778,7 +1781,23 @@ export interface SalesAnalytics {
     total: number;
     count: number;
   }[];
+  /** Top 10 direct menu sales, kept for the chart. `menuSales` is the full
+   *  table and also counts add-on portions sold as recipe-kind modifiers. */
   topSales: { recipeId: string; totalQty: number; totalRevenue: number; name: string }[];
+  /** Every menu with sales in the range. `directQty` comes from order items;
+   *  `addonQty` comes from recipe-kind modifiers attached to other items, so
+   *  a menu sold as an add-on is visible even though it never became an order
+   *  item of its own. `directRevenue` is the parent item's price × quantity
+   *  (the add-on price is already rolled into it), never a second total. */
+  menuSales: {
+    recipeId: string;
+    name: string;
+    category: string | null;
+    directQty: number;
+    addonQty: number;
+    totalQty: number;
+    directRevenue: number;
+  }[];
   /** Void orders in the same range and branch — excluded from every figure
    *  above, but a total that drops them silently cannot be reconciled. */
   voidOrders: { count: number; amount: number };
@@ -1844,7 +1863,7 @@ export async function getSalesAnalyticsCore(
   ];
   const saleClauses = [...baseClauses, salesStatusClause(scope)];
 
-  const [[voidAgg], channelData, statusBreakdown, topSales] = await Promise.all([
+  const [[voidAgg], channelData, statusBreakdown, directSales, addonSales] = await Promise.all([
     // Reported once, under every scope: void is excluded from the population,
     // not filtered by it, so the number never becomes zero just because the
     // operator is looking at completed orders only.
@@ -1880,7 +1899,8 @@ export async function getSalesAnalyticsCore(
       .where(and(...saleClauses))
       .groupBy(orders.channel, orders.status),
 
-    // Top sales by recipe
+    // Direct menu sales. No limit here: `menuSales` needs every row, and the
+    // top-10 chart is just the first ten of this ordered list.
     db
       .select({
         recipeId: orderItems.recipeId,
@@ -1891,21 +1911,79 @@ export async function getSalesAnalyticsCore(
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .where(and(...saleClauses))
       .groupBy(orderItems.recipeId)
-      .orderBy(sql`SUM(${orderItems.quantity}) DESC`)
-      .limit(10),
+      .orderBy(sql`SUM(${orderItems.quantity}) DESC`),
+
+    // Add-on menu portions. Recipe-kind modifiers link to another recipe via
+    // `modifier_recipes`; they never appear in `order_items`, so without this
+    // query an Ice Tea or Miso Sup added to a bowl is invisible in the report.
+    // The quantity scales with the parent item (and the link's own quantity),
+    // matching how the ingredient resolver deducts it.
+    db
+      .select({
+        recipeId: modifierRecipes.recipeId,
+        addonQty: sql<number>`COALESCE(SUM(${orderItems.quantity} * ${modifierRecipes.quantity}), 0)`,
+      })
+      .from(orderItemModifiers)
+      .innerJoin(orderItems, eq(orderItemModifiers.orderItemId, orderItems.id))
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .innerJoin(modifierRecipes, eq(orderItemModifiers.modifierId, modifierRecipes.modifierId))
+      .where(and(...saleClauses))
+      .groupBy(modifierRecipes.recipeId),
   ]);
 
-  // Get recipe names
-  const recipeIds = topSales.map((t) => t.recipeId);
-  const recipeNames: Record<string, string> = {};
-  for (const id of recipeIds) {
-    const [r] = await db
-      .select({ name: recipes.name })
-      .from(recipes)
-      .where(eq(recipes.id, id))
-      .limit(1);
-    if (r) recipeNames[id] = r.name;
-  }
+  // One metadata fetch for every recipe that appears as a direct line or an
+  // add-on. `alias` is the POS-facing name; `name` is the fallback.
+  const recipeIds = [
+    ...new Set([...directSales.map((t) => t.recipeId), ...addonSales.map((t) => t.recipeId)]),
+  ];
+  const recipeMeta =
+    recipeIds.length > 0
+      ? await db
+          .select({
+            id: recipes.id,
+            name: recipes.name,
+            alias: recipes.alias,
+            category: categories.name,
+          })
+          .from(recipes)
+          .leftJoin(categories, eq(recipes.categoryId, categories.id))
+          .where(inArray(recipes.id, recipeIds))
+      : [];
+  const metaById = new Map(recipeMeta.map((r) => [r.id, r]));
+
+  const directById = new Map(directSales.map((t) => [t.recipeId, t]));
+  const addonById = new Map(addonSales.map((t) => [t.recipeId, t]));
+
+  const menuSales = recipeIds
+    .map((recipeId) => {
+      const meta = metaById.get(recipeId);
+      const direct = directById.get(recipeId);
+      const addon = addonById.get(recipeId);
+      const directQty = Number(direct?.totalQty ?? 0);
+      const addonQty = Number(addon?.addonQty ?? 0);
+      return {
+        recipeId,
+        name: meta?.alias ?? meta?.name ?? recipeId,
+        category: meta?.category ?? null,
+        directQty,
+        addonQty,
+        totalQty: directQty + addonQty,
+        directRevenue: Number(direct?.totalRevenue ?? 0),
+      };
+    })
+    .sort((a, b) => b.totalQty - a.totalQty || a.name.localeCompare(b.name));
+
+  // The chart stays a top-10 read of direct sales so its labels stay legible;
+  // the full table below uses `menuSales` and includes add-on portions.
+  const topSales = directSales.slice(0, 10).map((t) => {
+    const meta = metaById.get(t.recipeId);
+    return {
+      ...t,
+      totalQty: Number(t.totalQty),
+      totalRevenue: Number(t.totalRevenue),
+      name: meta?.alias ?? meta?.name ?? t.recipeId,
+    };
+  });
 
   return {
     channelData: channelData.map((c) => ({
@@ -1920,12 +1998,8 @@ export async function getSalesAnalyticsCore(
       total: Number(row.total),
       count: Number(row.count),
     })),
-    topSales: topSales.map((t) => ({
-      ...t,
-      totalQty: Number(t.totalQty),
-      totalRevenue: Number(t.totalRevenue),
-      name: recipeNames[t.recipeId] ?? t.recipeId,
-    })),
+    topSales,
+    menuSales,
     voidOrders: {
       count: Number(voidAgg?.count ?? 0),
       amount: Number(voidAgg?.amount ?? 0),

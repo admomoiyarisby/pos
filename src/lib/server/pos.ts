@@ -38,6 +38,7 @@ import { eq, and, ne, desc, gte, inArray, isNull, or, sql, type SQL } from "driz
 import { requireAuth, requireRole, getCurrentUserRaw } from "./auth";
 import { requireOpenPeriod } from "./period-lock";
 import type { AppUser } from "./auth";
+import { modifierDisplayName } from "#/lib/pos-utils";
 import { branchVisibleClause, getEffectiveBranchId } from "#/lib/server/branch-visibility";
 import { logSystemAction, logAudit } from "./logging";
 import { transitionOrder, transitionOrderTx } from "./order-fsm";
@@ -1613,6 +1614,7 @@ export const getOrderWithItems = createServerFn({ method: "GET" })
       modifierGroupName: string | null;
       modifierId: string;
       modifierName: string | null;
+      modifierAlias: string | null;
       isExclusion: boolean | null;
       price: number | null;
     }[] = [];
@@ -1624,6 +1626,7 @@ export const getOrderWithItems = createServerFn({ method: "GET" })
           modifierGroupName: modifierGroups.name,
           modifierId: orderItemModifiers.modifierId,
           modifierName: modifiers.name,
+          modifierAlias: modifiers.alias,
           isExclusion: modifiers.isExclusion,
           price: modifiers.price,
         })
@@ -1646,7 +1649,10 @@ export const getOrderWithItems = createServerFn({ method: "GET" })
             modifierGroupId: m.modifierGroupId,
             modifierGroupName: m.modifierGroupName,
             modifierId: m.modifierId,
-            modifierName: m.modifierName,
+            // Same fallback as the POS menu (getPosMenu): alias is the
+            // operator-facing option label; name is the linked ingredient or
+            // menu for ingredient/recipe-kind options.
+            modifierName: modifierDisplayName(m.modifierName, m.modifierAlias),
             isExclusion: m.isExclusion ?? false,
             price: m.price ?? 0,
           })),

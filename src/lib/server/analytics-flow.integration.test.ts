@@ -76,14 +76,14 @@ async function seedBranch(): Promise<string> {
   return row.id;
 }
 
-async function seedRecipe(): Promise<string> {
+async function seedRecipe(name = "Nasi Goreng"): Promise<string> {
   const [category] = await db
     .insert(schema.categories)
     .values({ code: uniq("CAT"), name: "Menu" })
     .returning({ id: schema.categories.id });
   const [recipe] = await db
     .insert(schema.recipes)
-    .values({ categoryId: category.id, code: uniq("R"), name: "Nasi Goreng", basePrice: 30000 })
+    .values({ categoryId: category.id, code: uniq("R"), name, basePrice: 30000 })
     .returning({ id: schema.recipes.id });
   return recipe.id;
 }
@@ -251,4 +251,87 @@ describe("Sales analytics aggregate", () => {
       "Isi tanggal awal dan akhir sekaligus",
     );
   });
+
+  it.skipIf(!hasTestDatabaseUrl)(
+    "counts add-on portions from recipe-kind modifiers in menuSales",
+    async () => {
+      const branch = await seedBranch();
+      const admin = await seedUser("super_admin");
+      const parentId = await seedRecipe("Karaage Don");
+      const addonId = await seedRecipe("Ice Tea");
+
+      // A recipe-kind modifier links another recipe, so the add-on never
+      // becomes an order item of its own. The report must still count it,
+      // scaled by the parent quantity and the link's own quantity.
+      const [group] = await db
+        .insert(schema.modifierGroups)
+        .values({ code: uniq("MG"), name: "Add Ons" })
+        .returning({ id: schema.modifierGroups.id });
+      const [modifier] = await db
+        .insert(schema.modifiers)
+        .values({
+          code: uniq("MOD"),
+          modifierGroupId: group.id,
+          name: "Ice Tea",
+          kind: "recipe",
+        })
+        .returning({ id: schema.modifiers.id });
+      await db
+        .insert(schema.modifierRecipes)
+        .values({ modifierId: modifier.id, recipeId: addonId, quantity: 2 });
+
+      const [order] = await db
+        .insert(schema.orders)
+        .values({
+          branchId: branch,
+          channel: "Dine-in",
+          subtotal: 150000,
+          totalAmount: 150000,
+          status: "Completed",
+          createdAt: new Date("2026-08-28T03:00:00.000Z"),
+        })
+        .returning({ id: schema.orders.id });
+      const [item] = await db
+        .insert(schema.orderItems)
+        .values({ orderId: order.id, recipeId: parentId, quantity: 3, price: 50000 })
+        .returning({ id: schema.orderItems.id });
+      await db.insert(schema.orderItemModifiers).values({
+        orderItemId: item.id,
+        modifierGroupId: group.id,
+        modifierId: modifier.id,
+      });
+
+      const result = await finance.getSalesAnalyticsCore(admin, {
+        dateFrom: "2026-08-28",
+        dateTo: "2026-08-29",
+      });
+
+      // The chart still reads direct sales only.
+      expect(result.topSales).toEqual([
+        { recipeId: parentId, totalQty: 3, totalRevenue: 150000, name: "Karaage Don" },
+      ]);
+      expect(result.menuSales).toEqual(
+        expect.arrayContaining([
+          {
+            recipeId: parentId,
+            name: "Karaage Don",
+            category: "Menu",
+            directQty: 3,
+            addonQty: 0,
+            totalQty: 3,
+            directRevenue: 150000,
+          },
+          {
+            recipeId: addonId,
+            name: "Ice Tea",
+            category: "Menu",
+            directQty: 0,
+            addonQty: 6,
+            totalQty: 6,
+            directRevenue: 0,
+          },
+        ]),
+      );
+    },
+  );
 });

@@ -28,6 +28,7 @@ import { scopedBranchCondition, scopedBranchIds } from "./branch-scope";
 import type { AppUser } from "./auth";
 import { requireOpenPeriod } from "./period-lock";
 import { resolveNewItemIngredients, resolvePersistedItemIngredients } from "./ingredient-resolver";
+import { modifierDisplayName } from "#/lib/pos-utils";
 import { eq, ne, and, sql, desc, count, inArray } from "drizzle-orm";
 import type { DbOrTx, DbTx } from "./ingredient-resolver";
 
@@ -312,6 +313,7 @@ export const getSalesOrderDetail = createServerFn({ method: "GET" })
       modifierGroupName: string | null;
       modifierId: string;
       modifierName: string | null;
+      modifierAlias: string | null;
       isExclusion: boolean | null;
     }[] = [];
     if (itemIds.length > 0) {
@@ -322,6 +324,7 @@ export const getSalesOrderDetail = createServerFn({ method: "GET" })
           modifierGroupName: modifierGroups.name,
           modifierId: orderItemModifiers.modifierId,
           modifierName: modifiers.name,
+          modifierAlias: modifiers.alias,
           isExclusion: modifiers.isExclusion,
         })
         .from(orderItemModifiers)
@@ -340,7 +343,11 @@ export const getSalesOrderDetail = createServerFn({ method: "GET" })
             modifierGroupId: m.modifierGroupId,
             modifierGroupName: m.modifierGroupName,
             modifierId: m.modifierId,
-            modifierName: m.modifierName,
+            // `name` is the linked ingredient/menu for ingredient/recipe-kind
+            // options; `alias` is the operator-facing label ("Normal Sugar"
+            // over "Simple Syrup"). POS renders alias ?? name, so the admin
+            // views must use the same fallback or they disagree with the till.
+            modifierName: modifierDisplayName(m.modifierName, m.modifierAlias),
             isExclusion: m.isExclusion ?? false,
           })),
       })),

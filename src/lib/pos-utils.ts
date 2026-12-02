@@ -134,6 +134,17 @@ export interface AppliedModifier {
   price?: number;
 }
 
+/** The operator-facing label for a modifier: `alias` when set, else `name`.
+ *  Ingredient/recipe-kind options store the linked item in `name`, so reading
+ *  `name` alone makes the admin screens show "Simple Syrup" while the POS
+ *  shows the selected "Normal Sugar". Every read path must share this rule. */
+export function modifierDisplayName(
+  name: string | null,
+  alias: string | null | undefined,
+): string | null {
+  return alias ?? name;
+}
+
 // One "Group: option1, option2" line per modifier group.
 export function appliedModifierLines(modifiers: AppliedModifier[]): string[] {
   const byGroup: { groupName: string; options: string[] }[] = [];
