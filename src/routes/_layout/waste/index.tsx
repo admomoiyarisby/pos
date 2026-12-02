@@ -21,6 +21,8 @@ import {
   ArrowUp,
   ArrowDown,
   Trash2,
+  Printer,
+  Download,
 } from "lucide-react";
 import {
   Combobox,
@@ -46,6 +48,8 @@ import { getInventory } from "#/lib/server/inventory";
 import { getBranches } from "#/lib/server/branches";
 import { Badge } from "#/components/ui/badge";
 import { getFinancialClassificationLabel } from "#/lib/waste-categories";
+import { openPrintDocument } from "#/lib/print-window";
+import { wasteExportUrl, wastePrintUrl } from "#/lib/print-links";
 
 interface WasteRow {
   id: string;
@@ -569,6 +573,39 @@ function WastePage() {
     effectiveSortDir,
   ]);
 
+  // Both report buttons print/export the exact slice shown above: date range,
+  // branch, category, status, search and the investigation filter.
+  const reportFilters = useMemo(
+    () => ({
+      dateFrom: effectiveDateFrom,
+      dateTo: effectiveDateTo,
+      branchId: branchId || undefined,
+      category: category || undefined,
+      status: status || undefined,
+      search: committedSearch || undefined,
+      noInvestigation: noInvestigation === "true",
+    }),
+    [
+      effectiveDateFrom,
+      effectiveDateTo,
+      branchId,
+      category,
+      status,
+      committedSearch,
+      noInvestigation,
+    ],
+  );
+
+  function downloadReportExcel(): void {
+    // A real navigation to an attachment: the server names the file and the
+    // user stays on /waste. window.open would leave an empty tab behind.
+    const link = document.createElement("a");
+    link.href = wasteExportUrl(reportFilters);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
   const createMutation = useMutation({
     mutationFn: createWasteEntry,
     onSuccess: () => {
@@ -1073,16 +1110,32 @@ function WastePage() {
               </button>
             ) : null}
           </div>
-          <button
-            onClick={() => {
-              setModalOpen(true);
-              setIngredientError(null);
-            }}
-            className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-4 rounded-xl sm:rounded-md bg-primary text-primary-foreground text-sm font-medium shadow-sm hover:bg-primary/90 active:scale-[0.98] transition-all sm:ml-auto shrink-0 w-full sm:w-auto"
-          >
-            <Plus className="h-4 w-4" />
-            Input Waste
-          </button>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:ml-auto shrink-0 w-full sm:w-auto">
+            <button
+              onClick={() => openPrintDocument(wastePrintUrl(reportFilters))}
+              className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-4 rounded-xl sm:rounded-md border border-input bg-background text-foreground text-sm font-medium shadow-xs hover:bg-muted active:scale-[0.98] transition-all w-full sm:w-auto"
+            >
+              <Printer className="h-4 w-4" />
+              Cetak PDF
+            </button>
+            <button
+              onClick={downloadReportExcel}
+              className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-4 rounded-xl sm:rounded-md border border-input bg-background text-foreground text-sm font-medium shadow-xs hover:bg-muted active:scale-[0.98] transition-all w-full sm:w-auto"
+            >
+              <Download className="h-4 w-4" />
+              Unduh Excel
+            </button>
+            <button
+              onClick={() => {
+                setModalOpen(true);
+                setIngredientError(null);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-4 rounded-xl sm:rounded-md bg-primary text-primary-foreground text-sm font-medium shadow-sm hover:bg-primary/90 active:scale-[0.98] transition-all w-full sm:w-auto"
+            >
+              <Plus className="h-4 w-4" />
+              Input Waste
+            </button>
+          </div>
         </div>
 
         {/* Row 2 — Date range */}

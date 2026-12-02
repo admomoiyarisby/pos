@@ -13,6 +13,8 @@ export const PRINT_PROCUREMENT_SURAT_JALAN_PATH = "/api/print/procurement/surat-
 export const PRINT_PROCUREMENT_INVOICE_PATH = "/api/print/procurement/invoice";
 export const PRINT_TRANSFER_SURAT_JALAN_PATH = "/api/print/transfer/surat-jalan";
 export const PRINT_TRANSFER_INVOICE_PATH = "/api/print/transfer/invoice";
+export const PRINT_WASTE_PATH = "/api/print/waste";
+export const EXPORT_WASTE_PATH = "/api/export/waste";
 
 /**
  * Query flag asking for the preparation sheet: the same surat jalan, with the
@@ -78,6 +80,50 @@ export function transferSuratJalanPrintUrl(transferId: string): string {
 /** Invoice for one branch-to-branch stock transfer. */
 export function transferInvoicePrintUrl(transferId: string): string {
   return documentUrl(PRINT_TRANSFER_INVOICE_PATH, "transferId", transferId);
+}
+
+/**
+ * Filters shared by the waste report's two output formats: the printable
+ * recap and the Excel download. Keeping one filter type means the two buttons
+ * on `/waste` always ask for the same slice of data.
+ */
+export interface WastePrintLinkFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  branchId?: string;
+  category?: string;
+  status?: string;
+  search?: string;
+  noInvestigation?: boolean;
+}
+
+/**
+ * Build a query string from the same filter set for either waste output.
+ * Empty filters are dropped — a URL without a query means "everything the
+ * caller is allowed to see", never `dateFrom=undefined`.
+ */
+function wasteQuery(filters: WastePrintLinkFilters): string {
+  const params = new URLSearchParams();
+  if (filters.dateFrom) params.set("dateFrom", filters.dateFrom);
+  if (filters.dateTo) params.set("dateTo", filters.dateTo);
+  if (filters.branchId) params.set("branchId", filters.branchId);
+  if (filters.category) params.set("category", filters.category);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.search) params.set("search", filters.search);
+  if (filters.noInvestigation) params.set("noInvestigation", "true");
+  return params.toString();
+}
+
+/** Printable (Save as PDF) per-item waste report. */
+export function wastePrintUrl(filters: WastePrintLinkFilters): string {
+  const query = wasteQuery(filters);
+  return query ? `${PRINT_WASTE_PATH}?${query}` : PRINT_WASTE_PATH;
+}
+
+/** Excel download of the same per-item waste report. */
+export function wasteExportUrl(filters: WastePrintLinkFilters): string {
+  const query = wasteQuery(filters);
+  return query ? `${EXPORT_WASTE_PATH}?${query}` : EXPORT_WASTE_PATH;
 }
 
 /**

@@ -89,8 +89,10 @@ import { Route as LayoutStockTransfersTrIdRouteImport } from './routes/_layout/s
 import { Route as LayoutSupplierDeliveriesIndexRouteImport } from './routes/_layout/supplier-deliveries/index'
 import { Route as LayoutWasteIndexRouteImport } from './routes/_layout/waste/index'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiExportWasteRouteImport } from './routes/api/export/waste'
 import { Route as ApiPrintFinanceRouteImport } from './routes/api/print/finance'
 import { Route as ApiPrintStockOpnameRouteImport } from './routes/api/print/stock-opname'
+import { Route as ApiPrintWasteRouteImport } from './routes/api/print/waste'
 import { Route as DemoFormAddressRouteImport } from './routes/demo/form.address'
 import { Route as DemoFormSimpleRouteImport } from './routes/demo/form.simple'
 import { Route as ApiPrintProcurementInvoiceRouteImport } from './routes/api/print/procurement/invoice'
@@ -519,6 +521,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiExportWasteRoute = ApiExportWasteRouteImport.update({
+  id: '/api/export/waste',
+  path: '/api/export/waste',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPrintFinanceRoute = ApiPrintFinanceRouteImport.update({
   id: '/api/print/finance',
   path: '/api/print/finance',
@@ -527,6 +534,11 @@ const ApiPrintFinanceRoute = ApiPrintFinanceRouteImport.update({
 const ApiPrintStockOpnameRoute = ApiPrintStockOpnameRouteImport.update({
   id: '/api/print/stock-opname',
   path: '/api/print/stock-opname',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPrintWasteRoute = ApiPrintWasteRouteImport.update({
+  id: '/api/print/waste',
+  path: '/api/print/waste',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DemoFormAddressRoute = DemoFormAddressRouteImport.update({
@@ -622,8 +634,10 @@ export interface FileRoutesByFullPath {
   '/stock-opname/$soId': typeof LayoutStockOpnameSoIdRoute
   '/stock-transfers/$trId': typeof LayoutStockTransfersTrIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/export/waste': typeof ApiExportWasteRoute
   '/api/print/finance': typeof ApiPrintFinanceRoute
   '/api/print/stock-opname': typeof ApiPrintStockOpnameRoute
+  '/api/print/waste': typeof ApiPrintWasteRoute
   '/demo/form/address': typeof DemoFormAddressRoute
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/admin/': typeof LayoutAdminIndexRoute
@@ -711,8 +725,10 @@ export interface FileRoutesByTo {
   '/stock-opname/$soId': typeof LayoutStockOpnameSoIdRoute
   '/stock-transfers/$trId': typeof LayoutStockTransfersTrIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/export/waste': typeof ApiExportWasteRoute
   '/api/print/finance': typeof ApiPrintFinanceRoute
   '/api/print/stock-opname': typeof ApiPrintStockOpnameRoute
+  '/api/print/waste': typeof ApiPrintWasteRoute
   '/demo/form/address': typeof DemoFormAddressRoute
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/admin': typeof LayoutAdminIndexRoute
@@ -802,8 +818,10 @@ export interface FileRoutesById {
   '/_layout/stock-opname/$soId': typeof LayoutStockOpnameSoIdRoute
   '/_layout/stock-transfers/$trId': typeof LayoutStockTransfersTrIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/export/waste': typeof ApiExportWasteRoute
   '/api/print/finance': typeof ApiPrintFinanceRoute
   '/api/print/stock-opname': typeof ApiPrintStockOpnameRoute
+  '/api/print/waste': typeof ApiPrintWasteRoute
   '/demo/form/address': typeof DemoFormAddressRoute
   '/demo/form/simple': typeof DemoFormSimpleRoute
   '/_layout/admin/': typeof LayoutAdminIndexRoute
@@ -893,8 +911,10 @@ export interface FileRouteTypes {
     | '/stock-opname/$soId'
     | '/stock-transfers/$trId'
     | '/api/auth/$'
+    | '/api/export/waste'
     | '/api/print/finance'
     | '/api/print/stock-opname'
+    | '/api/print/waste'
     | '/demo/form/address'
     | '/demo/form/simple'
     | '/admin/'
@@ -982,8 +1002,10 @@ export interface FileRouteTypes {
     | '/stock-opname/$soId'
     | '/stock-transfers/$trId'
     | '/api/auth/$'
+    | '/api/export/waste'
     | '/api/print/finance'
     | '/api/print/stock-opname'
+    | '/api/print/waste'
     | '/demo/form/address'
     | '/demo/form/simple'
     | '/admin'
@@ -1072,8 +1094,10 @@ export interface FileRouteTypes {
     | '/_layout/stock-opname/$soId'
     | '/_layout/stock-transfers/$trId'
     | '/api/auth/$'
+    | '/api/export/waste'
     | '/api/print/finance'
     | '/api/print/stock-opname'
+    | '/api/print/waste'
     | '/demo/form/address'
     | '/demo/form/simple'
     | '/_layout/admin/'
@@ -1115,8 +1139,10 @@ export interface RootRouteChildren {
   DemoTanstackQueryRoute: typeof DemoTanstackQueryRoute
   MediaSplatRoute: typeof MediaSplatRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiExportWasteRoute: typeof ApiExportWasteRoute
   ApiPrintFinanceRoute: typeof ApiPrintFinanceRoute
   ApiPrintStockOpnameRoute: typeof ApiPrintStockOpnameRoute
+  ApiPrintWasteRoute: typeof ApiPrintWasteRoute
   DemoFormAddressRoute: typeof DemoFormAddressRoute
   DemoFormSimpleRoute: typeof DemoFormSimpleRoute
   ApiPrintProcurementInvoiceRoute: typeof ApiPrintProcurementInvoiceRoute
@@ -1687,6 +1713,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/export/waste': {
+      id: '/api/export/waste'
+      path: '/api/export/waste'
+      fullPath: '/api/export/waste'
+      preLoaderRoute: typeof ApiExportWasteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/print/finance': {
       id: '/api/print/finance'
       path: '/api/print/finance'
@@ -1699,6 +1732,13 @@ declare module '@tanstack/react-router' {
       path: '/api/print/stock-opname'
       fullPath: '/api/print/stock-opname'
       preLoaderRoute: typeof ApiPrintStockOpnameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/print/waste': {
+      id: '/api/print/waste'
+      path: '/api/print/waste'
+      fullPath: '/api/print/waste'
+      preLoaderRoute: typeof ApiPrintWasteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/demo/form/address': {
@@ -1906,8 +1946,10 @@ const rootRouteChildren: RootRouteChildren = {
   DemoTanstackQueryRoute: DemoTanstackQueryRoute,
   MediaSplatRoute: MediaSplatRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiExportWasteRoute: ApiExportWasteRoute,
   ApiPrintFinanceRoute: ApiPrintFinanceRoute,
   ApiPrintStockOpnameRoute: ApiPrintStockOpnameRoute,
+  ApiPrintWasteRoute: ApiPrintWasteRoute,
   DemoFormAddressRoute: DemoFormAddressRoute,
   DemoFormSimpleRoute: DemoFormSimpleRoute,
   ApiPrintProcurementInvoiceRoute: ApiPrintProcurementInvoiceRoute,

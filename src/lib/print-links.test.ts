@@ -8,6 +8,10 @@ import {
   transferInvoicePrintUrl,
   transferSuratJalanPrintUrl,
   wantsBlankQtySheet,
+  wasteExportUrl,
+  wastePrintUrl,
+  PRINT_WASTE_PATH,
+  EXPORT_WASTE_PATH,
 } from "./print-links";
 
 describe("financePrintUrl", () => {
@@ -69,6 +73,41 @@ describe("SCM document URLs", () => {
       expect(parsed.searchParams.get(param)).toBe("abc-123");
     });
   }
+});
+
+describe("waste report URLs", () => {
+  it("shares one filter set between the PDF and Excel buttons", () => {
+    const filters = {
+      dateFrom: "2026-11-01",
+      dateTo: "2026-11-30",
+      branchId: "f134c899-53f2-468d-80bf-87b0c4157d25",
+      category: "Spoiled",
+      status: "Active",
+      search: "es teh",
+      noInvestigation: true,
+    };
+    const print = new URL(wastePrintUrl(filters), "https://pos.test");
+    const excel = new URL(wasteExportUrl(filters), "https://pos.test");
+
+    expect(print.pathname).toBe(PRINT_WASTE_PATH);
+    expect(excel.pathname).toBe(EXPORT_WASTE_PATH);
+    expect(Object.fromEntries(print.searchParams)).toEqual({
+      dateFrom: "2026-11-01",
+      dateTo: "2026-11-30",
+      branchId: "f134c899-53f2-468d-80bf-87b0c4157d25",
+      category: "Spoiled",
+      status: "Active",
+      search: "es teh",
+      noInvestigation: "true",
+    });
+    expect(excel.search).toBe(print.search);
+  });
+
+  it("drops empty filters and stays same-origin", () => {
+    expect(wastePrintUrl({})).toBe(PRINT_WASTE_PATH);
+    expect(wasteExportUrl({ search: "", noInvestigation: false })).toBe(EXPORT_WASTE_PATH);
+    expect(wastePrintUrl({ branchId: "abc" }).startsWith("/")).toBe(true);
+  });
 });
 
 describe("procurementSuratJalanPrintUrl variants", () => {
