@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Client } from "pg";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -171,6 +172,71 @@ describe("database migrations", () => {
  * drizzle bookkeeping table is the ground truth, and a migration whose
  * folderMillis is newer than the latest bookkeeping row counts as missing.
  */
+describe.skipIf(!testDatabaseUrl)("0073 Nasi virtual migration", () => {
+  it("clears a legacy Nasi balance and writes an ADJ ledger row", async () => {
+    const client = new Client({ connectionString: testDatabaseUrl });
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+
+      const branchId = crypto.randomUUID();
+      const ingredientId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO branches (id, code, name, location, type)
+         VALUES ($1, $2, 'Nasi Test', 'Test', 'Central'::branch_type)`,
+        [branchId, `NASI-TEST-${branchId.slice(0, 8)}`],
+      );
+      await client.query(
+        `INSERT INTO ingredients
+           (id, code, name, category, sku_type, purchase_unit, stock_unit,
+            conversion_factor, average_cost, is_nasi)
+         VALUES ($1, $2, 'Nasi Putih', 'Fresh'::ingredient_category,
+                 'FG'::sku_type, 'porsi', 'porsi', 1, 0, false)`,
+        [ingredientId, `ING-NASI-${ingredientId.slice(0, 8)}`],
+      );
+      await client.query(
+        `INSERT INTO inventory (branch_id, ingredient_id, quantity)
+         VALUES ($1, $2, 11126)`,
+        [branchId, ingredientId],
+      );
+
+      const sql = readFileSync("drizzle/0073_nasi_virtual_balance.sql", "utf8");
+      await client.query(sql);
+
+      const ingredient = await client.query<{ is_nasi: boolean }>(
+        `SELECT is_nasi FROM ingredients WHERE id = $1`,
+        [ingredientId],
+      );
+      expect(ingredient.rows[0]?.is_nasi).toBe(true);
+
+      const inventoryRow = await client.query<{ quantity: number }>(
+        `SELECT quantity FROM inventory WHERE branch_id = $1 AND ingredient_id = $2`,
+        [branchId, ingredientId],
+      );
+      expect(Number(inventoryRow.rows[0]?.quantity)).toBe(0);
+
+      const ledger = await client.query<{
+        type: string;
+        quantity: number;
+        balance: number;
+        notes: string;
+      }>(
+        `SELECT type, quantity, balance, notes
+         FROM stock_ledger
+         WHERE ingredient_id = $1`,
+        [ingredientId],
+      );
+      expect(ledger.rows).toHaveLength(1);
+      expect(ledger.rows[0]).toMatchObject({ type: "OUT", balance: 0 });
+      expect(Number(ledger.rows[0]?.quantity)).toBe(11126);
+      expect(ledger.rows[0]?.notes).toContain("count-only virtual item");
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+    }
+  });
+});
+
 describe.skipIf(!testDatabaseUrl)("migration drift detection", () => {
   let drift: typeof import("./migration-drift");
 

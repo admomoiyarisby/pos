@@ -38,7 +38,7 @@ BEGIN
     VALUES (
       r."branch_id",
       r."ingredient_id",
-      CASE WHEN r."quantity" > 0 THEN 'OUT' ELSE 'IN' END,
+      CASE WHEN r."quantity" > 0 THEN 'OUT'::stock_ledger_type ELSE 'IN'::stock_ledger_type END,
       ABS(r."quantity"),
       0,
       ref,
