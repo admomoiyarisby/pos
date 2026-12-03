@@ -214,10 +214,9 @@ function NewProcurementPage() {
 
   /**
    * The item the operator has selected in the picker but not yet added with
-   * "Tambah Bahan". Both screenshots from the field stopped here: the menu and
-   * quantity were filled, but no row had been added, so Submit was disabled
-   * and did nothing. Submitting now includes that selection instead of
-   * requiring the extra click.
+   * "Tambah Bahan". Both field screenshots stopped here: the menu and quantity
+   * were filled, but no row had been added, so Submit did nothing. Warn
+   * explicitly instead of silently submitting or discarding that selection.
    */
   function pendingSelectedItem(): ProcurementDraftItem | null {
     if (!selectedIngredient || quantity <= 0) return null;
@@ -233,16 +232,27 @@ function NewProcurementPage() {
     };
   }
 
-  function draftItemsForSubmit(): ProcurementDraftItem[] {
-    if (items.length > 0) return items;
-    const pending = pendingSelectedItem();
-    return pending ? [pending] : [];
+  /** Refuse to save while the picker holds an item that is not in the list. */
+  function warnIfPendingSelection(): boolean {
+    if (!pendingSelectedItem()) return false;
+    toast.warning("Bahan belum ditambahkan", {
+      description:
+        "Bahan yang dipilih belum masuk daftar. Klik Tambah Bahan dulu sebelum menyimpan atau submit.",
+    });
+    return true;
+  }
+
+  function ensureItemsExist(): boolean {
+    if (items.length > 0) return true;
+    toast.error("Tambahkan minimal 1 bahan");
+    return false;
   }
 
   function handleSimpanDraft() {
+    if (warnIfPendingSelection() || !ensureItemsExist()) return;
     createDraftM.mutate({
       branchId: effectiveBranchId ?? "",
-      draftItems: draftItemsForSubmit(),
+      draftItems: items,
     });
   }
 
@@ -250,10 +260,11 @@ function NewProcurementPage() {
     // Create + submit in one step. "Simpan sebagai Draft" is the path
     // for stopping mid-form; the user can submit the procurement
     // immediately if they have all the items. (ADR 0004 §3)
+    if (warnIfPendingSelection() || !ensureItemsExist()) return;
     createDraftM.mutate(
       {
         branchId: effectiveBranchId ?? "",
-        draftItems: draftItemsForSubmit(),
+        draftItems: items,
       },
       {
         onSuccess: (result) => {
@@ -477,9 +488,8 @@ function NewProcurementPage() {
             ) : (
               <p className="text-xs text-muted-foreground">
                 Belum ada bahan di daftar. Pilih bahan dan jumlah, lalu klik{" "}
-                <span className="font-medium">Tambah Bahan</span> — atau langsung{" "}
-                <span className="font-medium">Submit Pengadaan</span> untuk mengirim bahan yang
-                sedang dipilih.
+                <span className="font-medium">Tambah Bahan</span>. Menyimpan atau submit akan
+                mengingatkan jika bahan yang dipilih belum ditambahkan.
               </p>
             )}
 
