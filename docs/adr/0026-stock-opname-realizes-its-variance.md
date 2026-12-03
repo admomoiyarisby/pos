@@ -42,9 +42,14 @@ already ran on the 28th/29th? It did.
    current inventory), and `getStockOpnameDetailCore`'s pending "Ringkasan
    Perubahan" mirrors it. The approve preview therefore states what realize
    will do, including when drift is present.
-4. The Nasi sub-path follows the same idea: only the positive variance in
-   portions (extra nasi found versus the snapshot) is converted to raw
-   ingredients; a count equal to the snapshot consumes nothing.
+4. Nasi is **not** a stocked item and does not follow the variance rule. It is
+   a count-only proxy for cooked rice still on hand: the count itself is the
+   amount of production that the recipe BOMs did not capture, so realize
+   converts the **full counted portions** to raw ingredients and deducts them.
+   Nasi has no inventory balance of its own and no `SO:<id>` ledger row; a count
+   of zero deducts nothing. The old positive-variance-only rule was replaced
+   because it made a normal count below a stale Nasi snapshot convert to zero
+   (the "1.816 became 0" report).
 
 ## Consequences
 

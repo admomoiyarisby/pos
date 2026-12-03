@@ -873,7 +873,9 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
   if (currentByIngredient.size > 0) {
     drift = lines
       .filter((i) => {
-        if (i.countedAt === null) return false;
+        // Nasi is virtual: its own balance is not a stock baseline, so a
+        // snapshot/current difference is not drift to report.
+        if (i.isNasi || i.countedAt === null) return false;
         const current = currentByIngredient.get(i.ingredientId);
         return current !== undefined && current !== i.systemStock;
       })
@@ -889,6 +891,12 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
   // stock. After realize it reports what actually changed: the ledger rows
   // this SO wrote (reference `SO:<soId>` — approve writes none, ADR 0021).
   // Blind roles get neither — old/new quantities would leak system stock.
+  //
+  // Nasi is a count-only item: realize never changes its own balance, so it
+  // must never appear in this balance summary (the conversion card explains
+  // the raw-ingredient deduction instead). A non-25th SO is a note and will
+  // never apply, so it has no change preview at all — showing one was the
+  // source of the misleading "7.096 → 0" on note-only opnames.
   type SummaryRow = {
     ingredientName: string;
     oldQuantity: number;
@@ -896,8 +904,10 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
     delta: number;
     applied: boolean;
   };
+  const soIsMonthly = Number.parseInt(so.date.slice(8, 10), 10) === 25;
+  const nasiIngredientIds = new Set(items.filter((i) => i.isNasi).map((i) => i.ingredientId));
   let summary: SummaryRow[] = [];
-  if (!isBlind) {
+  if (!isBlind && soIsMonthly) {
     if (so.status === "Approved" || so.status === "Realized") {
       const ledgerRows = await db
         .select({
@@ -916,23 +926,25 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
           ),
         )
         .orderBy(asc(stockLedger.createdAt), asc(stockLedger.id));
-      summary = ledgerRows.map((r) => {
-        const delta = r.type === "IN" ? r.quantity : -r.quantity;
-        return {
-          ingredientName: r.ingredientName ?? r.ingredientId ?? "",
-          oldQuantity: r.balance - delta,
-          newQuantity: r.balance,
-          delta,
-          applied: true,
-        };
-      });
+      summary = ledgerRows
+        .filter((r) => !r.ingredientId || !nasiIngredientIds.has(r.ingredientId))
+        .map((r) => {
+          const delta = r.type === "IN" ? r.quantity : -r.quantity;
+          return {
+            ingredientName: r.ingredientName ?? r.ingredientId ?? "",
+            oldQuantity: r.balance - delta,
+            newQuantity: r.balance,
+            delta,
+            applied: true,
+          };
+        });
     } else {
       // Preview = what realize will apply: the count's variance added to the
       // live balance (clamped at 0), not the absolute counted value. Showing
       // snapshot → physical here would promise a "new quantity" that realize
       // deliberately does not set once stock has moved.
       summary = lines
-        .filter((i) => i.countedAt !== null && i.variance !== 0)
+        .filter((i) => !i.isNasi && i.countedAt !== null && i.variance !== 0)
         .map((i) => {
           const oldQuantity = currentByIngredient.get(i.ingredientId) ?? i.systemStock;
           const newQuantity = Math.max(0, oldQuantity + i.variance);
@@ -1212,9 +1224,23 @@ export async function approveStockOpnameCore(
     delta: number;
   }[] = [];
 
-  // Current inventory for all counted items, fetched once — used both for the
-  // drift report below and as the preview baseline in the loop that follows.
-  const countedIngredientIds = countedItems.map((i) => i.ingredientId);
+  // Nasi is a count-only item. Realize converts the counted portions to raw
+  // ingredients and never moves a Nasi balance, so it must not appear in the
+  // balance preview/drift — showing a fake Nasi old → new was the source of the
+  // misleading "7.096 → 0" row.
+  const nasiIngredientIds = new Set(
+    (
+      await db
+        .select({ ingredientId: ingredients.id })
+        .from(ingredients)
+        .where(eq(ingredients.isNasi, true))
+    ).map((r) => r.ingredientId),
+  );
+  const balanceItems = countedItems.filter((i) => !nasiIngredientIds.has(i.ingredientId));
+
+  // Current inventory for all counted balance items, fetched once — used both
+  // for the drift report below and as the preview baseline in the loop that follows.
+  const countedIngredientIds = balanceItems.map((i) => i.ingredientId);
   const currentInventory =
     countedIngredientIds.length > 0
       ? await db
@@ -1236,7 +1262,7 @@ export async function approveStockOpnameCore(
   // longer matches the trigger-time snapshot. The preview below is measured
   // against current inventory, so report the real "from" value in the summary
   // the approver sees — the SO table's Stok Sistem column may be stale.
-  const drift = countedItems
+  const drift = balanceItems
     .map((item) => {
       const invRow = inventoryByIngredient.get(item.ingredientId);
       return invRow && invRow.quantity !== item.systemStock
@@ -1257,7 +1283,7 @@ export async function approveStockOpnameCore(
   // found (`physicalStock - systemStock`) added to the CURRENT balance, so
   // movements recorded after the count are not reverted. Rows are not created
   // here — a preview must not have side effects.
-  for (const item of countedItems) {
+  for (const item of balanceItems) {
     const invRow = inventoryByIngredient.get(item.ingredientId);
     const oldQuantity = invRow?.quantity ?? 0;
     const variance = item.physicalStock - item.systemStock;
@@ -1324,7 +1350,9 @@ export async function approveStockOpnameCore(
     .from(stockOpnameItems)
     .where(eq(stockOpnameItems.stockOpnameId, data.soId));
   const highVariance = soItems.filter((i) => {
-    if (!allowed.has(i.id)) return false;
+    // Nasi is count-only; its "variance" is the conversion quantity, not a
+    // stock discrepancy, so it must not raise a variance alert.
+    if (!allowed.has(i.id) || nasiIngredientIds.has(i.ingredientId)) return false;
     const pct = i.variancePercentage ? Number(i.variancePercentage) : 0;
     return pct > 3;
   });
@@ -1602,15 +1630,16 @@ export async function realizeStockOpnameCore(user: AppUser, data: { soId: string
     for (const item of items) {
       const variance = item.physicalStock - item.systemStock;
 
-      // Special handling for Nasi: convert to raw ingredients. Nasi has no
-      // inventory row of its own, so only a POSITIVE variance (more nasi on hand
-      // than the snapshot expected) has an effect: those extra portions consumed
-      // raw ingredients that were never recorded as production. A negative
-      // variance is nasi already accounted for as consumed, so no raw stock is
-      // returned.
+      // Nasi is a count-only (virtual) item: it has no real stock balance of
+      // its own. The count is the number of cooked-rice portions still on hand,
+      // and the raw ingredients for those portions were never recorded as
+      // production, so realize converts the FULL counted portions to raw
+      // ingredients and deducts them. A count of zero means every portion was
+      // sold and its raw ingredients were already deducted by the recipe BOM.
       if (item.isNasi) {
-        if (variance <= 0) continue;
-        const conversions = calculateNasiConversion(variance);
+        const nasiPortions = item.physicalStock;
+        if (nasiPortions <= 0) continue;
+        const conversions = calculateNasiConversion(nasiPortions);
 
         for (const conv of conversions) {
           // Find the raw ingredient by name
@@ -1646,7 +1675,7 @@ export async function realizeStockOpnameCore(user: AppUser, data: { soId: string
               quantity: applied,
               balance: newQty,
               reference: `SO:${data.soId}`,
-              notes: `SO Realization: Nasi +${forNote(variance)} porsi → ${conv.ingredientName} -${forNote(applied)}${conv.unit}`,
+              notes: `SO Realization: Nasi ${forNote(nasiPortions)} porsi → ${conv.ingredientName} -${forNote(applied)}${conv.unit}`,
             });
           }
         }
@@ -1743,6 +1772,7 @@ export async function buildStockOpnamePrintHtml(soId: string): Promise<string> {
       physicalStock: stockOpnameItems.physicalStock,
       variance: stockOpnameItems.variance,
       countedAt: stockOpnameItems.countedAt,
+      isNasi: ingredients.isNasi,
     })
     .from(stockOpnameItems)
     .leftJoin(ingredients, eq(stockOpnameItems.ingredientId, ingredients.id))
@@ -1764,13 +1794,13 @@ export async function buildStockOpnamePrintHtml(soId: string): Promise<string> {
         <tr>
           <td style="text-align:center;">${idx + 1}</td>
           <td>${escapeHtml(it.ingredientCode ?? "")}</td>
-          <td>${escapeHtml(it.ingredientName ?? "")}</td>
+          <td>${escapeHtml(it.ingredientName ?? "")}${it.isNasi ? " (hitung saja)" : ""}</td>
           ${
             isBlind
               ? `<td style="text-align:right;">${it.countedAt ? formatQuantity(it.physicalStock) : "—"}</td>`
-              : `<td style="text-align:right;">${formatQuantity(it.systemStock)}</td>
+              : `<td style="text-align:right;">${it.isNasi ? "—" : formatQuantity(it.systemStock)}</td>
           <td style="text-align:right;">${it.countedAt ? formatQuantity(it.physicalStock) : "—"}</td>
-          <td style="text-align:right;">${it.countedAt ? `${it.variance > 0 ? "+" : ""}${formatQuantity(it.variance)}` : "—"}</td>`
+          <td style="text-align:right;">${it.isNasi ? "—" : it.countedAt ? `${it.variance > 0 ? "+" : ""}${formatQuantity(it.variance)}` : "—"}</td>`
           }
         </tr>`,
     )

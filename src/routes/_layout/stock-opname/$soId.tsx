@@ -402,8 +402,11 @@ function StockOpnameDetailPage() {
             // physicalStock 0 on an uncounted row is the trigger default, not a count.
             const inputValue =
               physicalInputs[item.id] ?? (item.countedAt != null ? String(item.physicalStock) : "");
-            const variance = !isBlind ? Number(inputValue || 0) - item.systemStock : 0;
-            const hasVariance = !isBlind && inputValue !== "" && variance !== 0;
+            // Nasi is count-only: its snapshot is not a stock baseline, so the
+            // row must not paint a misleading "variance" against it.
+            const isNasi = !!item.isNasi;
+            const variance = !isBlind && !isNasi ? Number(inputValue || 0) - item.systemStock : 0;
+            const hasVariance = !isBlind && !isNasi && inputValue !== "" && variance !== 0;
             const isEmpty = inputValue === "";
             const isTouched = touchedItems.includes(item.id);
             return (
@@ -430,12 +433,19 @@ function StockOpnameDetailPage() {
                         </span>
                       )}
                     </div>
-                    <div className="font-medium text-sm truncate mt-1">{item.ingredientName}</div>
+                    <div className="font-medium text-sm truncate mt-1">
+                      {item.ingredientName}
+                      {isNasi && (
+                        <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                          hitung saja
+                        </span>
+                      )}
+                    </div>
                     {!isBlind && (
                       <div className="text-xs text-muted-foreground mt-0.5">
                         Sistem:{" "}
                         <span className="font-mono font-medium text-foreground">
-                          {item.systemStock.toLocaleString("id-ID")}
+                          {isNasi ? "—" : item.systemStock.toLocaleString("id-ID")}
                         </span>
                       </div>
                     )}
@@ -515,8 +525,12 @@ function StockOpnameDetailPage() {
                 // Parsed with the same id-ID rule the submit path uses, so the
                 // live variance preview can never disagree with what gets saved.
                 const counted = parseQuantityInput(inputValue);
-                const variance = !isBlind && counted !== null ? counted - item.systemStock : 0;
-                const hasVariance = !isBlind && counted !== null && variance !== 0;
+                // Nasi is count-only: its snapshot is not a stock baseline, so
+                // do not paint a misleading variance against it.
+                const isNasi = !!item.isNasi;
+                const variance =
+                  !isBlind && !isNasi && counted !== null ? counted - item.systemStock : 0;
+                const hasVariance = !isBlind && !isNasi && counted !== null && variance !== 0;
                 return (
                   <tr key={item.id} className={`border-b ${hasVariance ? "bg-warning/10" : ""}`}>
                     <td className="px-4 py-3 text-muted-foreground">{idx + 1}</td>
@@ -524,10 +538,17 @@ function StockOpnameDetailPage() {
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center gap-1.5">
                         {item.ingredientName}
+                        {isNasi && (
+                          <span className="text-[11px] font-normal text-muted-foreground">
+                            hitung saja
+                          </span>
+                        )}
                       </span>
                     </td>
                     {!isBlind && (
-                      <td className="px-4 py-3 text-right">{formatQuantity(item.systemStock)}</td>
+                      <td className="px-4 py-3 text-right">
+                        {isNasi ? "—" : formatQuantity(item.systemStock)}
+                      </td>
                     )}
                     <td className="px-4 py-3 text-right">
                       <input
@@ -567,9 +588,11 @@ function StockOpnameDetailPage() {
                       <td
                         className={`px-4 py-3 text-right font-medium ${variance > 0 ? "text-success-foreground" : variance < 0 ? "text-destructive" : ""}`}
                       >
-                        {counted !== null
-                          ? `${variance > 0 ? "+" : ""}${formatQuantity(variance)}`
-                          : "—"}
+                        {isNasi
+                          ? "—"
+                          : counted !== null
+                            ? `${variance > 0 ? "+" : ""}${formatQuantity(variance)}`
+                            : "—"}
                       </td>
                     )}
                   </tr>
@@ -652,37 +675,37 @@ function StockOpnameDetailPage() {
             <p className="text-sm font-medium mb-2">Konversi Nasi Putih → Bahan Baku</p>
             <p className="text-xs text-muted-foreground mb-3">
               {soIs25th
-                ? "Selisih lebih stok fisik Nasi terhadap snapshot dikonversi ke bahan baku saat Realize SO."
+                ? "Nasi Putih adalah item hitung saja; snapshot stok Nasi tidak dipakai. Saat Realize, seluruh porsi yang dihitung dikonversi ke bahan baku dan stok bahan baku dikurangi."
                 : "Konversi Nasi hanya berlaku saat Realize — opname di luar tanggal 25 hanya catatan, jadi tidak ada pengurangan bahan baku."}
             </p>
-            {detail.items
-              .filter((item: any) => item.isNasi)
-              .map((item: any) => {
-                const portions = physicalInputs[item.id] ?? String(item.physicalStock);
-                const numPortions = parseQuantityInput(portions) ?? 0;
-                const variance = Math.max(0, numPortions - item.systemStock);
-                const conversions = calculateNasiConversion(variance);
-                return (
-                  <div key={item.id} className="space-y-2">
-                    <div className="text-sm font-medium">
-                      {formatQuantity(variance)} porsi Nasi Putih (selisih dari snapshot)
+            {soIs25th &&
+              detail.items
+                .filter((item: any) => item.isNasi)
+                .map((item: any) => {
+                  const portions = physicalInputs[item.id] ?? String(item.physicalStock);
+                  const numPortions = parseQuantityInput(portions) ?? 0;
+                  const conversions = calculateNasiConversion(numPortions);
+                  return (
+                    <div key={item.id} className="space-y-2">
+                      <div className="text-sm font-medium">
+                        {formatQuantity(numPortions)} porsi Nasi Putih (hasil hitung fisik)
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                        {conversions.map((conv) => (
+                          <div
+                            key={conv.ingredientName}
+                            className="text-xs rounded-lg bg-background border px-2.5 py-2"
+                          >
+                            <span className="text-muted-foreground">{conv.ingredientName}:</span>
+                            <span className="ml-1 font-medium">
+                              {conv.totalAmount.toLocaleString("id-ID")} {conv.unit}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                      {conversions.map((conv) => (
-                        <div
-                          key={conv.ingredientName}
-                          className="text-xs rounded-lg bg-background border px-2.5 py-2"
-                        >
-                          <span className="text-muted-foreground">{conv.ingredientName}:</span>
-                          <span className="ml-1 font-medium">
-                            {conv.totalAmount.toLocaleString("id-ID")} {conv.unit}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
           </div>
         )}
 

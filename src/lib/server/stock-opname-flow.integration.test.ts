@@ -95,22 +95,23 @@ async function seedBranch(code: string, type: "Central" | "Outlet" = "Central"):
 
 async function seedIngredient(
   code: string,
-  opts: { isBranchVisible?: boolean } = {},
+  opts: { isBranchVisible?: boolean; isNasi?: boolean; name?: string; stockUnit?: string } = {},
 ): Promise<string> {
   const id = crypto.randomUUID();
   await db.insert(schema.ingredients).values({
     id,
     code,
-    name: `Ingredient ${code}`,
+    name: opts.name ?? `Ingredient ${code}`,
     category: "Fresh",
     skuType: "RM",
-    purchaseUnit: "pcs",
-    stockUnit: "pcs",
+    purchaseUnit: opts.stockUnit ?? "pcs",
+    stockUnit: opts.stockUnit ?? "pcs",
     conversionFactor: 1,
     averageCost: 1000,
     // An Outlet SO catalog is filtered to branch-visible items, so an outlet
     // test needs this true; a Central SO includes everything.
     isBranchVisible: opts.isBranchVisible ?? false,
+    isNasi: opts.isNasi ?? false,
   });
   return id;
 }
@@ -1426,6 +1427,82 @@ describe("Stock opname — trigger item list scope (why 'trigger SO cuma 35 item
       expect(await getStock(branch, stocked)).toBe(10);
       expect(await getStock(branch, removed)).toBe(6);
       expect(await getStock(branch, kept)).toBe(4);
+    },
+  );
+
+  it.skipIf(!hasTestDatabaseUrl)(
+    "Nasi is count-only: realize converts the counted portions to raw ingredients and never moves a Nasi balance",
+    async () => {
+      const branch = await seedBranch(uniq("SO-NASI"), "Central");
+      const nasi = await seedIngredient(uniq("SO-NASI-ING"), {
+        isNasi: true,
+        name: "Nasi Putih",
+        stockUnit: "porsi",
+      });
+      const beras = await seedIngredient(uniq("SO-NASI-BERAS"), {
+        name: "Beras",
+        stockUnit: "gr",
+      });
+      const ketan = await seedIngredient(uniq("SO-NASI-KETAN"), {
+        name: "Beras Ketan",
+        stockUnit: "gr",
+      });
+      const air = await seedIngredient(uniq("SO-NASI-AIR"), {
+        name: "Air",
+        stockUnit: "gr",
+      });
+      const cuka = await seedIngredient(uniq("SO-NASI-CUKA"), {
+        name: "Cuka Nasi",
+        stockUnit: "gr",
+      });
+      const mangkok = await seedIngredient(uniq("SO-NASI-MANGKOK"), {
+        name: "Mangkok soup 300ml",
+        stockUnit: "pcs",
+      });
+
+      for (const raw of [beras, ketan, air, cuka, mangkok]) {
+        await seedInventory(branch, raw, 1_000_000);
+      }
+
+      const ba = await seedUser("branch_admin", branch);
+      const am = await seedUser("area_manager", undefined, [branch]);
+      const superAdmin = await seedUser("super_admin");
+
+      const so = await inv.triggerStockOpnameCore(ba, { branchId: branch, date: "2026-08-25" });
+      const nasiItem = await firstItem(so.id, nasi);
+      // A virtual Nasi has no inventory row, so the trigger snapshot is 0.
+      expect(nasiItem.systemStock).toBe(0);
+
+      await inv.submitStockOpnameCore(ba, {
+        soId: so.id,
+        items: [{ itemId: nasiItem.id, physicalStock: 1816 }],
+      });
+
+      // The balance summary must not pretend Nasi itself will change.
+      const detail = await inv.getStockOpnameDetailCore(am, { id: so.id });
+      expect(detail?.summary.some((row) => row.ingredientName === "Nasi Putih")).toBe(false);
+
+      await inv.approveStockOpnameCore(am, { soId: so.id });
+      const realized = await inv.realizeStockOpnameCore(superAdmin, { soId: so.id });
+      expect(realized.itemsAdjusted).toBe(1);
+
+      // Nasi itself never gains or loses a balance.
+      expect(await getStock(branch, nasi)).toBe(0);
+
+      // Raw ingredients follow the audit-sheet formula for 1,816 portions.
+      expect(await getStock(branch, beras)).toBeCloseTo(1_000_000 - 1816 * 72.9, 0);
+      expect(await getStock(branch, ketan)).toBeCloseTo(1_000_000 - 1816 * 8.1, 0);
+      expect(await getStock(branch, air)).toBeCloseTo(1_000_000 - 1816 * 117, 0);
+      expect(await getStock(branch, cuka)).toBeCloseTo(1_000_000 - 1816 * 1.25, 0);
+      expect(await getStock(branch, mangkok)).toBeCloseTo(1_000_000 - 1816, 0);
+
+      const ledger = await db
+        .select()
+        .from(schema.stockLedger)
+        .where(eq(schema.stockLedger.reference, `SO:${so.id}`));
+      expect(ledger).toHaveLength(5);
+      expect(ledger.some((row) => row.ingredientId === nasi)).toBe(false);
+      expect(ledger.every((row) => row.type === "OUT")).toBe(true);
     },
   );
 });

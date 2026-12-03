@@ -80,6 +80,8 @@ Hanya opname yang **tanggalnya 25** yang bisa di-realize:
 
 **Penting**: Setelah realize, selisih yang ditemukan saat hitung sudah diterapkan ke stok berjalan. Kalau tidak ada pergerakan stok antara tanggal 25 dan hari realize, hasilnya sama dengan angka fisik; kalau ada penjualan/pemakaian setelahnya, angka itu tetap terhitung. Item yang tidak dihitung tidak berubah.
 
+**Nasi Putih** adalah item hitung khusus, bukan stok barang jadi. Jumlah porsi Nasi yang dihitung adalah produksi nasi yang belum tercatat di resep, jadi saat realize seluruh porsi tersebut dikonversi ke bahan baku (Beras, Beras Ketan, Air, Cuka Nasi, Mangkok) dan stok bahan baku dikurangi. Nasi sendiri tidak punya saldo stok dan tidak muncul di Ringkasan Perubahan.
+
 ## Contoh Kasus
 
 **Kasus**: Cabang Surabaya melakukan stock opname bulan Juli
