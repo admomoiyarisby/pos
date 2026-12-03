@@ -19,6 +19,7 @@ import {
 } from "#/components/ui/select";
 import { Plus, Trash2, ArrowLeft } from "lucide-react";
 import { createProcurement, transitionProcurement } from "#/lib/server/scm-queries";
+import { getBranches } from "#/lib/server/branches";
 import { getIngredients } from "#/lib/server/ingredients";
 import { getStockRecommendations } from "#/lib/server/stock-recommendation";
 import type { StockRecommendation } from "#/lib/server/stock-recommendation";
@@ -56,6 +57,18 @@ function NewProcurementPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
+  // branch_admin is bound to their session branch. Super Admin has no
+  // branch_id, so the form has to ask which branch this procurement belongs
+  // to — without this the submit handler threw locally ("User tidak terhubung
+  // ke cabang") and no server call was ever logged.
+  const { data: branches = [] } = useQuery({
+    queryKey: ["branches"],
+    queryFn: () => getBranches({ data: {} }),
+    enabled: !user?.branchId,
+  });
+  const [selectedBranchId, setSelectedBranchId] = useState("");
+  const effectiveBranchId = user?.branchId ?? (selectedBranchId || undefined);
+
   const { data: ingredients = [] } = useQuery({
     // Dedicated key: the plain ["ingredients"] key is used by the recipe wizard
     // and ingredient master with the FULL list; caching the excludeNasi subset
@@ -68,17 +81,17 @@ function NewProcurementPage() {
   // branch `createDraftM` submits). Super Admin without a branch cannot save,
   // so there is nothing to recommend against either.
   const { data: recommendations = [] } = useQuery({
-    queryKey: ["stock-recommendations", "procurement", user?.branchId ?? "none"],
-    queryFn: () => getStockRecommendations({ data: { branchId: user?.branchId } }),
-    enabled: !!user?.branchId,
+    queryKey: ["stock-recommendations", "procurement", effectiveBranchId || "none"],
+    queryFn: () => getStockRecommendations({ data: { branchId: effectiveBranchId || undefined } }),
+    enabled: !!effectiveBranchId,
   });
   const recommendationByIngredient = useMemo(() => {
     const map = new Map<string, StockRecommendation>();
     for (const rec of recommendations) {
-      if (rec.branchId === user?.branchId) map.set(rec.ingredientId, rec);
+      if (rec.branchId === effectiveBranchId) map.set(rec.ingredientId, rec);
     }
     return map;
-  }, [recommendations, user?.branchId]);
+  }, [recommendations, effectiveBranchId]);
 
   // Local draft state. Persisted to the server on "Simpan sebagai Draft"
   // (which creates a Draft procurement and navigates to the detail page);
@@ -120,14 +133,13 @@ function NewProcurementPage() {
   const showPrices = user?.role !== "branch_admin";
 
   const createDraftM = useMutation({
-    mutationFn: async () => {
-      if (items.length === 0) throw new Error("Tambahkan minimal 1 item");
-      const branchId = user?.branchId;
-      if (!branchId) throw new Error("User tidak terhubung ke cabang");
+    mutationFn: async (variables: { branchId: string; draftItems: ProcurementDraftItem[] }) => {
+      if (variables.draftItems.length === 0) throw new Error("Tambahkan minimal 1 bahan");
+      if (!variables.branchId) throw new Error("Pilih cabang terlebih dahulu");
       return await createProcurement({
         data: {
-          branchId,
-          items: items.map((it, idx) => ({
+          branchId: variables.branchId,
+          items: variables.draftItems.map((it, idx) => ({
             ingredientId: it.ingredientId,
             quantity: it.quantity,
             sortOrder: idx,
@@ -200,19 +212,55 @@ function NewProcurementPage() {
     setItems(items.filter((it) => it.ingredientId !== ingredientId));
   }
 
+  /**
+   * The item the operator has selected in the picker but not yet added with
+   * "Tambah Bahan". Both screenshots from the field stopped here: the menu and
+   * quantity were filled, but no row had been added, so Submit was disabled
+   * and did nothing. Submitting now includes that selection instead of
+   * requiring the extra click.
+   */
+  function pendingSelectedItem(): ProcurementDraftItem | null {
+    if (!selectedIngredient || quantity <= 0) return null;
+    const ing = ingredients.find((i) => i.id === selectedIngredient);
+    if (!ing) return null;
+    if (items.some((it) => it.ingredientId === ing.id)) return null;
+    return {
+      ingredientId: ing.id,
+      ingredientName: ing.name,
+      quantity,
+      unitPrice: ing.averageCost,
+      unitPriceUnit: ing.stockUnit,
+    };
+  }
+
+  function draftItemsForSubmit(): ProcurementDraftItem[] {
+    if (items.length > 0) return items;
+    const pending = pendingSelectedItem();
+    return pending ? [pending] : [];
+  }
+
   function handleSimpanDraft() {
-    createDraftM.mutate();
+    createDraftM.mutate({
+      branchId: effectiveBranchId ?? "",
+      draftItems: draftItemsForSubmit(),
+    });
   }
 
   function handleSubmit() {
     // Create + submit in one step. "Simpan sebagai Draft" is the path
     // for stopping mid-form; the user can submit the procurement
     // immediately if they have all the items. (ADR 0004 §3)
-    createDraftM.mutate(undefined, {
-      onSuccess: (result) => {
-        submitM.mutate(result.id);
+    createDraftM.mutate(
+      {
+        branchId: effectiveBranchId ?? "",
+        draftItems: draftItemsForSubmit(),
       },
-    });
+      {
+        onSuccess: (result) => {
+          submitM.mutate(result.id);
+        },
+      },
+    );
   }
 
   const handleRestoreDraft = () => {
@@ -267,6 +315,27 @@ function NewProcurementPage() {
 
         <Card>
           <CardContent className="space-y-4 pt-6">
+            {!user?.branchId ? (
+              <div className="space-y-2">
+                <Label>Cabang Pengaju</Label>
+                <Select value={effectiveBranchId} onValueChange={setSelectedBranchId}>
+                  <SelectTrigger className="w-full sm:max-w-sm">
+                    <SelectValue placeholder="Pilih cabang..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {branches.map((branch) => (
+                      <SelectItem key={branch.id} value={branch.id}>
+                        {branch.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Super Admin tidak terikat satu cabang. Pilih cabang yang mengajukan pengadaan ini.
+                </p>
+              </div>
+            ) : null}
+
             <div className="space-y-2">
               <Label>Item</Label>
               <div className="flex gap-2">
@@ -405,7 +474,14 @@ function NewProcurementPage() {
                   </tfoot>
                 </table>
               </div>
-            ) : null}
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Belum ada bahan di daftar. Pilih bahan dan jumlah, lalu klik{" "}
+                <span className="font-medium">Tambah Bahan</span> — atau langsung{" "}
+                <span className="font-medium">Submit Pengadaan</span> untuk mengirim bahan yang
+                sedang dipilih.
+              </p>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
@@ -439,7 +515,12 @@ function NewProcurementPage() {
               <Button
                 variant="outline"
                 onClick={handleSimpanDraft}
-                disabled={items.length === 0 || createDraftM.isPending || createDraftM.isSuccess}
+                disabled={
+                  !effectiveBranchId ||
+                  (!items.length && !selectedIngredient) ||
+                  createDraftM.isPending ||
+                  createDraftM.isSuccess
+                }
               >
                 {createDraftM.isPending
                   ? "Menyimpan..."
@@ -449,7 +530,12 @@ function NewProcurementPage() {
               </Button>
               <Button
                 onClick={handleSubmit}
-                disabled={items.length === 0 || createDraftM.isPending || submitM.isPending}
+                disabled={
+                  !effectiveBranchId ||
+                  (!items.length && !selectedIngredient) ||
+                  createDraftM.isPending ||
+                  submitM.isPending
+                }
               >
                 {submitM.isPending ? "Mengirim..." : "Submit Pengadaan"}
               </Button>

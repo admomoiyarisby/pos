@@ -13,6 +13,7 @@ import {
   orderItems,
   orderItemModifiers,
   recipes,
+  recipeModifierGroups,
   modifierGroups,
   modifiers,
   systemNotifications,
@@ -27,9 +28,14 @@ import { requireAuth, requireRole } from "#/lib/server/auth";
 import { scopedBranchCondition, scopedBranchIds } from "./branch-scope";
 import type { AppUser } from "./auth";
 import { requireOpenPeriod } from "./period-lock";
-import { resolveNewItemIngredients, resolvePersistedItemIngredients } from "./ingredient-resolver";
+import {
+  resolveModifierCosts,
+  resolveNewItemIngredients,
+  resolvePersistedItemIngredients,
+  type ResolvedItemIngredients,
+} from "./ingredient-resolver";
 import { modifierDisplayName } from "#/lib/pos-utils";
-import { eq, ne, and, sql, desc, count, inArray } from "drizzle-orm";
+import { eq, ne, and, sql, desc, count, inArray, isNull } from "drizzle-orm";
 import type { DbOrTx, DbTx } from "./ingredient-resolver";
 
 // ─── Stock effects (Kartu Stok) ────────────────────────────────────────────
@@ -40,6 +46,13 @@ import type { DbOrTx, DbTx } from "./ingredient-resolver";
 // exclusions included) to a branch's inventory inside the caller's transaction.
 
 type IngredientDelta = { ingredientId: string; quantity: number };
+
+type SelectedModifier = {
+  groupId: string;
+  modifierId: string;
+  isExclusion?: boolean;
+  price?: number;
+};
 
 /**
  * Resolve the (branch, ingredient) inventory row, creating it at 0 when it has
@@ -144,6 +157,25 @@ async function writeOrderItemIngredientSnapshot(
         costAtTransaction: sql`excluded.cost_at_transaction`,
       },
     });
+}
+
+/** Freeze the selected modifier options for one order item. */
+async function writeOrderItemModifiers(
+  tx: DbTx,
+  orderItemId: string,
+  selectedModifiers: ReadonlyArray<SelectedModifier> | undefined,
+  modifierCosts: ReadonlyMap<string, number>,
+): Promise<void> {
+  if (!selectedModifiers?.length) return;
+  await tx.insert(orderItemModifiers).values(
+    selectedModifiers.map((modifier) => ({
+      orderItemId,
+      modifierGroupId: modifier.groupId,
+      modifierId: modifier.modifierId,
+      cogsAtTransaction: modifierCosts.get(modifier.modifierId) ?? 0,
+      priceAtTransaction: modifier.price ?? null,
+    })),
+  );
 }
 
 /** Net ingredient consumption across an item list (adds matching entries). */
@@ -314,6 +346,7 @@ export const getSalesOrderDetail = createServerFn({ method: "GET" })
       modifierId: string;
       modifierName: string | null;
       modifierAlias: string | null;
+      price: number | null;
       isExclusion: boolean | null;
     }[] = [];
     if (itemIds.length > 0) {
@@ -325,6 +358,7 @@ export const getSalesOrderDetail = createServerFn({ method: "GET" })
           modifierId: orderItemModifiers.modifierId,
           modifierName: modifiers.name,
           modifierAlias: modifiers.alias,
+          price: modifiers.price,
           isExclusion: modifiers.isExclusion,
         })
         .from(orderItemModifiers)
@@ -348,10 +382,95 @@ export const getSalesOrderDetail = createServerFn({ method: "GET" })
             // over "Simple Syrup"). POS renders alias ?? name, so the admin
             // views must use the same fallback or they disagree with the till.
             modifierName: modifierDisplayName(m.modifierName, m.modifierAlias),
+            price: m.price ?? 0,
             isExclusion: m.isExclusion ?? false,
           })),
       })),
     };
+  });
+
+/**
+ * One selected modifier option on a sale line. `groupId` is the option's
+ * modifier group; `modifierId` is the option itself. `isExclusion` mirrors the
+ * POS contract and decides whether the resolver adds or removes ingredients.
+ */
+const selectedModifierInput = z.object({
+  groupId: z.string().uuid(),
+  modifierId: z.string().uuid(),
+  isExclusion: z.boolean().optional(),
+  price: z.number().int().min(0).optional(),
+});
+
+export interface SalesRecipeModifierGroup {
+  modifierGroupId: string;
+  groupName: string | null;
+  minSelection: number;
+  maxSelection: number;
+  modifiers: {
+    id: string;
+    name: string;
+    price: number;
+    isExclusion: boolean;
+  }[];
+}
+
+/**
+ * Modifier groups/options offered by one recipe, for the Data Penjualan
+ * create/edit form. Mirrors the POS modal's shape so the same picker can be
+ * reused, but skips stock computation — the admin is recording a sale that
+ * already happened, not checking a live cart.
+ */
+export const getSalesRecipeModifiers = createServerFn({ method: "GET" })
+  .validator((data: { recipeId: string }) => data)
+  .handler(async ({ data }): Promise<SalesRecipeModifierGroup[]> => {
+    await requireAuth();
+
+    const groups = await db
+      .select({
+        modifierGroupId: recipeModifierGroups.modifierGroupId,
+        groupName: modifierGroups.name,
+        minSelection: modifierGroups.minSelection,
+        maxSelection: modifierGroups.maxSelection,
+      })
+      .from(recipeModifierGroups)
+      .innerJoin(modifierGroups, eq(recipeModifierGroups.modifierGroupId, modifierGroups.id))
+      .where(
+        and(
+          eq(recipeModifierGroups.recipeId, data.recipeId),
+          // ADR-0009 mirror: tombstoned groups never appear in the picker.
+          isNull(modifierGroups.deletedAt),
+        ),
+      )
+      .orderBy(modifierGroups.sortOrder);
+
+    if (groups.length === 0) return [];
+
+    const groupIds = groups.map((g) => g.modifierGroupId);
+    const options = await db
+      .select({
+        id: modifiers.id,
+        modifierGroupId: modifiers.modifierGroupId,
+        name: modifiers.name,
+        alias: modifiers.alias,
+        price: modifiers.price,
+        isExclusion: modifiers.isExclusion,
+      })
+      .from(modifiers)
+      .where(inArray(modifiers.modifierGroupId, groupIds))
+      .orderBy(modifiers.sortOrder);
+
+    return groups.map((group) => ({
+      ...group,
+      modifiers: options
+        .filter((option) => option.modifierGroupId === group.modifierGroupId)
+        .map((option) => ({
+          id: option.id,
+          // Same alias ?? name fallback as the POS menu.
+          name: modifierDisplayName(option.name, option.alias) ?? "Modifier",
+          price: option.price,
+          isExclusion: option.isExclusion,
+        })),
+    }));
   });
 
 /**
@@ -371,6 +490,7 @@ const createSalesOrderInput = z.object({
       quantity: z.number(),
       price: z.number(),
       notes: z.string().optional(),
+      selectedModifiers: z.array(selectedModifierInput).optional(),
     }),
   ),
 });
@@ -391,44 +511,34 @@ export async function createSalesOrderCore(
 ) {
   await requireOpenPeriod(user);
 
-  // Calculate totals from items
-  let subtotal = 0;
-  let totalCogs = 0;
-
-  const itemDetails = await Promise.all(
-    data.items.map(async (item) => {
-      const [recipe] = await db
-        .select({ totalCogs: recipes.totalCogs })
-        .from(recipes)
-        .where(eq(recipes.id, item.recipeId))
-        .limit(1);
-
-      const itemTotal = item.price * item.quantity;
-      const itemCogs = (recipe?.totalCogs ?? 0) * item.quantity;
-      subtotal += itemTotal;
-      totalCogs += itemCogs;
-
-      return {
-        recipeId: item.recipeId,
-        quantity: item.quantity,
-        price: item.price,
-        notes: item.notes,
-        cogsAtTransaction: recipe?.totalCogs ?? 0,
-      };
-    }),
-  );
-
-  const totalAmount = subtotal;
-  const netSales = totalAmount;
-
-  // Resolve each item's consumption once and reuse it for both the snapshot
-  // and the stock delta — the ADR 0020 frozen quantities every later restore
-  // will replay.
+  // Calculate totals from the same composition the POS uses: base BOM, child
+  // recipes, add-on modifiers and exclusions. Data Penjualan is not a special
+  // COGS basis — one sale costs the same no matter which path recorded it.
   const resolvedPerItem = await Promise.all(
     data.items.map((item) =>
-      resolveNewItemIngredients(item.recipeId, item.quantity, undefined, { includeCost: true }),
+      resolveNewItemIngredients(item.recipeId, item.quantity, item.selectedModifiers, {
+        includeCost: true,
+      }),
     ),
   );
+  const itemCogsList = resolvedPerItem.map((resolved) =>
+    resolved.ingredients.reduce((sum, ingredient) => sum + (ingredient.cost ?? 0), 0),
+  );
+  const modifierCostsPerItem = await Promise.all(
+    data.items.map((item) =>
+      resolveModifierCosts(item.recipeId, item.quantity, item.selectedModifiers ?? [], {
+        includeCost: true,
+      }),
+    ),
+  );
+
+  let subtotal = 0;
+  for (let i = 0; i < data.items.length; i++) {
+    subtotal += data.items[i].price * data.items[i].quantity;
+  }
+  const totalCogs = itemCogsList.reduce((sum, cost) => sum + cost, 0);
+  const totalAmount = subtotal;
+  const netSales = totalAmount;
   const delta = sumDeltas(...resolvedPerItem.map((r) => r.ingredients));
 
   // Create order in transaction
@@ -457,21 +567,29 @@ export async function createSalesOrderCore(
       })
       .returning();
 
-    // Insert items + their frozen ingredient snapshot (ADR 0020)
+    // Insert items + modifiers + their frozen ingredient snapshot (ADR 0020).
     for (let i = 0; i < data.items.length; i++) {
-      const detail = itemDetails[i];
+      const item = data.items[i];
+      const itemCogs = itemCogsList[i];
       const [orderItem] = await tx
         .insert(orderItems)
         .values({
           orderId: newOrder.id,
-          recipeId: detail.recipeId,
-          quantity: detail.quantity,
-          price: detail.price,
-          cogsAtTransaction: detail.cogsAtTransaction,
-          notes: detail.notes,
+          recipeId: item.recipeId,
+          quantity: item.quantity,
+          price: item.price,
+          cogsAtTransaction:
+            item.quantity > 0 ? Math.max(0, Math.round(itemCogs / item.quantity)) : 0,
+          notes: item.notes,
         })
         .returning();
 
+      await writeOrderItemModifiers(
+        tx,
+        orderItem.id,
+        item.selectedModifiers,
+        modifierCostsPerItem[i],
+      );
       await writeOrderItemIngredientSnapshot(tx, orderItem.id, resolvedPerItem[i].ingredients);
     }
 
@@ -516,6 +634,8 @@ const updateSalesOrderInput = z.object({
       quantity: z.number(),
       price: z.number(),
       notes: z.string().optional(),
+      // `undefined` = keep the item's existing modifiers; `[]` = remove them.
+      selectedModifiers: z.array(selectedModifierInput).optional(),
     }),
   ),
 });
@@ -539,45 +659,6 @@ export async function updateSalesOrderCore(
 ) {
   await requireOpenPeriod(user);
 
-  // Calculate totals
-  let subtotal = 0;
-  let totalCogs = 0;
-
-  const itemDetails = await Promise.all(
-    data.items.map(async (item) => {
-      const [recipe] = await db
-        .select({ totalCogs: recipes.totalCogs })
-        .from(recipes)
-        .where(eq(recipes.id, item.recipeId))
-        .limit(1);
-
-      const itemTotal = item.price * item.quantity;
-      const itemCogs = (recipe?.totalCogs ?? 0) * item.quantity;
-      subtotal += itemTotal;
-      totalCogs += itemCogs;
-
-      return {
-        recipeId: item.recipeId,
-        quantity: item.quantity,
-        price: item.price,
-        notes: item.notes,
-        cogsAtTransaction: recipe?.totalCogs ?? 0,
-      };
-    }),
-  );
-
-  const totalAmount = subtotal;
-  const netSales = totalAmount;
-
-  // Resolve the new items' consumption once; the snapshot and the re-deduction
-  // must agree, so they share this resolution (ADR 0020).
-  const resolvedPerItem = await Promise.all(
-    data.items.map((item) =>
-      resolveNewItemIngredients(item.recipeId, item.quantity, undefined, { includeCost: true }),
-    ),
-  );
-  const newDelta = sumDeltas(...resolvedPerItem.map((r) => r.ingredients));
-
   await db.transaction(async (tx) => {
     // Capture the order's pre-edit state for the stock reversal
     const [oldOrder] = await tx.select().from(orders).where(eq(orders.id, data.id)).limit(1);
@@ -590,6 +671,109 @@ export async function updateSalesOrderCore(
       throw new Error("Order sudah di-void — buat order baru untuk mengoreksi input");
     }
     const oldDelta = await resolveOrderDelta(data.id, tx);
+
+    // Load the existing items + modifiers before deleting anything. A caller
+    // that omits `selectedModifiers` means "keep what is already attached";
+    // only an explicit [] clears them. Without this, an edit silently stripped
+    // modifier cost while keeping the modifier price baked into item.price.
+    const existingItems = await tx.select().from(orderItems).where(eq(orderItems.orderId, data.id));
+    const existingById = new Map(existingItems.map((item) => [item.id, item]));
+    const existingModifierRows =
+      existingItems.length > 0
+        ? await tx
+            .select({
+              orderItemId: orderItemModifiers.orderItemId,
+              modifierGroupId: orderItemModifiers.modifierGroupId,
+              modifierId: orderItemModifiers.modifierId,
+              isExclusion: modifiers.isExclusion,
+              priceAtTransaction: orderItemModifiers.priceAtTransaction,
+            })
+            .from(orderItemModifiers)
+            .innerJoin(modifiers, eq(orderItemModifiers.modifierId, modifiers.id))
+            .where(
+              inArray(
+                orderItemModifiers.orderItemId,
+                existingItems.map((item) => item.id),
+              ),
+            )
+        : [];
+    const modifiersByItem = new Map<string, SelectedModifier[]>();
+    for (const row of existingModifierRows) {
+      const list = modifiersByItem.get(row.orderItemId) ?? [];
+      list.push({
+        groupId: row.modifierGroupId,
+        modifierId: row.modifierId,
+        isExclusion: row.isExclusion,
+        price: row.priceAtTransaction ?? undefined,
+      });
+      modifiersByItem.set(row.orderItemId, list);
+    }
+
+    // Keep the sale-time modifier price when the same option survives an edit.
+    // Only a newly added option takes the price sent by the caller.
+    const preserveModifierPrices = (
+      item: (typeof data.items)[number],
+      modifiers: SelectedModifier[],
+    ): SelectedModifier[] => {
+      if (!item.id) return modifiers;
+      const existing = existingById.get(item.id);
+      if (!existing || existing.recipeId !== item.recipeId) return modifiers;
+      const existingByModifier = new Map(
+        (modifiersByItem.get(existing.id) ?? []).map((modifier) => [modifier.modifierId, modifier]),
+      );
+      return modifiers.map((modifier) => {
+        const previous = existingByModifier.get(modifier.modifierId);
+        return previous ? { ...modifier, price: previous.price ?? modifier.price } : modifier;
+      });
+    };
+
+    const effectiveModifiers = data.items.map((item) => {
+      if (item.selectedModifiers !== undefined) {
+        return preserveModifierPrices(item, item.selectedModifiers);
+      }
+      if (!item.id) return [];
+      const existing = existingById.get(item.id);
+      if (!existing) throw new Error("Item order tidak ditemukan di order ini");
+      const existingModifiers = modifiersByItem.get(existing.id) ?? [];
+      if (existing.recipeId !== item.recipeId && existingModifiers.length > 0) {
+        throw new Error(
+          "Modifier tidak bisa dipertahankan saat menu diganti. Kirim selectedModifiers eksplisit untuk item ini.",
+        );
+      }
+      return existingModifiers;
+    });
+
+    // Resolve the new items' composition once; the snapshot, COGS and the
+    // re-deduction must all agree (ADR 0020 / unified COGS basis). Sequential
+    // on purpose: node-postgres queues parallel queries on one transaction
+    // client but deprecates that pattern.
+    const resolvedPerItem: ResolvedItemIngredients[] = [];
+    const modifierCostsPerItem: Map<string, number>[] = [];
+    for (let index = 0; index < data.items.length; index++) {
+      const item = data.items[index];
+      resolvedPerItem.push(
+        await resolveNewItemIngredients(item.recipeId, item.quantity, effectiveModifiers[index], {
+          includeCost: true,
+          tx,
+        }),
+      );
+      modifierCostsPerItem.push(
+        await resolveModifierCosts(item.recipeId, item.quantity, effectiveModifiers[index], {
+          includeCost: true,
+          tx,
+        }),
+      );
+    }
+    const itemCogsList = resolvedPerItem.map((resolved) =>
+      resolved.ingredients.reduce((sum, ingredient) => sum + (ingredient.cost ?? 0), 0),
+    );
+
+    let subtotal = 0;
+    for (const item of data.items) subtotal += item.price * item.quantity;
+    const totalCogs = itemCogsList.reduce((sum, cost) => sum + cost, 0);
+    const totalAmount = subtotal;
+    const netSales = totalAmount;
+    const newDelta = sumDeltas(...resolvedPerItem.map((r) => r.ingredients));
 
     // Update order
     let createdAt: Date | undefined;
@@ -618,19 +802,27 @@ export async function updateSalesOrderCore(
     await tx.delete(orderItems).where(eq(orderItems.orderId, data.id));
 
     for (let i = 0; i < data.items.length; i++) {
-      const detail = itemDetails[i];
+      const item = data.items[i];
+      const itemCogs = itemCogsList[i];
       const [orderItem] = await tx
         .insert(orderItems)
         .values({
           orderId: data.id,
-          recipeId: detail.recipeId,
-          quantity: detail.quantity,
-          price: detail.price,
-          cogsAtTransaction: detail.cogsAtTransaction,
-          notes: detail.notes,
+          recipeId: item.recipeId,
+          quantity: item.quantity,
+          price: item.price,
+          cogsAtTransaction:
+            item.quantity > 0 ? Math.max(0, Math.round(itemCogs / item.quantity)) : 0,
+          notes: item.notes,
         })
         .returning();
 
+      await writeOrderItemModifiers(
+        tx,
+        orderItem.id,
+        effectiveModifiers[i],
+        modifierCostsPerItem[i],
+      );
       await writeOrderItemIngredientSnapshot(tx, orderItem.id, resolvedPerItem[i].ingredients);
     }
 

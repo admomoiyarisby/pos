@@ -17,9 +17,12 @@ import {
   CalendarDays,
   Store,
   BadgeCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import RoleGuard from "#/components/RoleGuard";
 import Modal from "#/components/ui/Modal";
+import ModifierModal from "#/components/pos/ModifierModal";
+import type { CartModifier } from "#/lib/pos-types";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import { useAuth } from "#/lib/auth-context";
 import { getBranches } from "#/lib/server/branches";
@@ -30,6 +33,7 @@ import {
   getSalesData,
   getSalesOrderDetail,
   getSalesSummary,
+  getSalesRecipeModifiers,
   createSalesOrder,
   updateSalesOrder,
   deleteSalesOrder,
@@ -970,6 +974,65 @@ function SummaryItem({
   );
 }
 
+/* ─── Sales item modifier picker ─────────────────────────────── */
+
+function SalesItemModifierPicker({
+  recipe,
+  initial,
+  initialNotes,
+  onClose,
+  onConfirm,
+}: {
+  recipe: { id: string; name: string; basePrice: number };
+  initial: CartModifier[];
+  initialNotes: string;
+  onClose: () => void;
+  onConfirm: (modifiers: CartModifier[], notes: string) => void;
+}) {
+  const { data: groups, isLoading } = useQuery({
+    queryKey: ["sales-recipe-modifiers", recipe.id],
+    queryFn: () => getSalesRecipeModifiers({ data: { recipeId: recipe.id } }),
+  });
+
+  if (isLoading) {
+    return (
+      <Modal open onClose={onClose} title="Modifier">
+        <p className="text-sm text-muted-foreground">Memuat modifier…</p>
+      </Modal>
+    );
+  }
+
+  if (!groups || groups.length === 0) {
+    return (
+      <Modal open onClose={onClose} title="Modifier">
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">Menu ini tidak punya modifier.</p>
+          <div className="flex justify-end">
+            <button type="button" onClick={onClose} className="h-9 px-4 rounded-md border text-sm">
+              Tutup
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <ModifierModal
+      item={{
+        name: recipe.name,
+        basePrice: recipe.basePrice,
+        modifierGroups: groups,
+      }}
+      initial={initial}
+      initialNotes={initialNotes}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      overlayClassName="z-[70]"
+    />
+  );
+}
+
 /* ─── Order Edit Modal ───────────────────────────────────────── */
 
 interface OrderItemInput {
@@ -978,6 +1041,7 @@ interface OrderItemInput {
   quantity: number;
   price: number;
   notes?: string;
+  selectedModifiers?: CartModifier[];
 }
 
 function OrderEditModal({
@@ -989,7 +1053,7 @@ function OrderEditModal({
   onSaved,
 }: {
   order: any;
-  recipes: { id: string; name: string; totalCogs: number }[];
+  recipes: { id: string; name: string; basePrice: number; totalCogs: number }[];
   branches: { id: string; name: string }[];
   defaultDate?: string;
   onClose: () => void;
@@ -1011,6 +1075,7 @@ function OrderEditModal({
     return defaultDate ?? toDateInputValue(new Date());
   });
   const [items, setItems] = useState<OrderItemInput[]>([]);
+  const [modifierTarget, setModifierTarget] = useState<number | null>(null);
 
   // Fetch order details if editing
   const { data: orderDetail, isLoading: orderLoading } = useQuery({
@@ -1029,6 +1094,13 @@ function OrderEditModal({
           quantity: i.quantity,
           price: i.price,
           notes: i.notes ?? "",
+          selectedModifiers: (i.modifiers ?? []).map((m: any) => ({
+            groupId: m.modifierGroupId,
+            modifierId: m.modifierId,
+            name: m.modifierName ?? "Modifier",
+            price: m.price ?? 0,
+            isExclusion: m.isExclusion ?? false,
+          })),
         })),
       );
     }
@@ -1036,7 +1108,10 @@ function OrderEditModal({
 
   // Add empty item row
   const addItem = useCallback(() => {
-    setItems((prev) => [...prev, { recipeId: recipes[0]?.id ?? "", quantity: 1, price: 0 }]);
+    setItems((prev) => [
+      ...prev,
+      { recipeId: recipes[0]?.id ?? "", quantity: 1, price: 0, selectedModifiers: [] },
+    ]);
   }, [recipes]);
 
   // Remove item row
@@ -1049,11 +1124,49 @@ function OrderEditModal({
     setItems((prev) => prev.map((item, i) => (i === index ? { ...item, [field]: value } : item)));
   }, []);
 
+  // Changing the menu invalidates the old modifier selection.
+  const changeRecipe = useCallback((index: number, recipeId: string) => {
+    setItems((prev) =>
+      prev.map((item, i) => (i === index ? { ...item, recipeId, selectedModifiers: [] } : item)),
+    );
+  }, []);
+
+  // Apply the picker result. Keep an operator-edited price; only refresh a
+  // price that still looks like the menu/modifier suggestion.
+  const applyModifiers = useCallback(
+    (index: number, modifiers: CartModifier[], itemNotes: string) => {
+      setItems((prev) =>
+        prev.map((item, i) => {
+          if (i !== index) return item;
+          const basePrice = recipes.find((r) => r.id === item.recipeId)?.basePrice ?? 0;
+          const newModTotal = modifiers.reduce((sum, m) => sum + m.price, 0);
+          const oldModTotal = (item.selectedModifiers ?? []).reduce((sum, m) => sum + m.price, 0);
+          const previousSuggested = basePrice + oldModTotal;
+          const shouldRefreshPrice =
+            item.price === 0 || item.price === basePrice || item.price === previousSuggested;
+          return {
+            ...item,
+            selectedModifiers: modifiers,
+            notes: itemNotes,
+            price: shouldRefreshPrice ? basePrice + newModTotal : item.price,
+          };
+        }),
+      );
+      setModifierTarget(null);
+    },
+    [recipes],
+  );
+
   // Calculate totals
   const subtotal = useMemo(
     () => items.reduce((sum, item) => sum + item.price * item.quantity, 0),
     [items],
   );
+
+  const modifierItem = modifierTarget !== null ? items[modifierTarget] : undefined;
+  const modifierRecipe = modifierItem
+    ? recipes.find((recipe) => recipe.id === modifierItem.recipeId)
+    : undefined;
 
   // Save mutation
   const saveMutation = useMutation({
@@ -1065,7 +1178,21 @@ function OrderEditModal({
         customerName: customerName || undefined,
         notes: notes || undefined,
         date,
-        items: items.filter((i) => i.recipeId && i.quantity > 0),
+        items: items
+          .filter((i) => i.recipeId && i.quantity > 0)
+          .map((i) => ({
+            id: i.id,
+            recipeId: i.recipeId,
+            quantity: i.quantity,
+            price: i.price,
+            notes: i.notes,
+            selectedModifiers: (i.selectedModifiers ?? []).map((m) => ({
+              groupId: m.groupId,
+              modifierId: m.modifierId,
+              isExclusion: m.isExclusion,
+              price: m.price,
+            })),
+          })),
       };
 
       if (isEdit) {
@@ -1086,241 +1213,297 @@ function OrderEditModal({
     branchId && channel && items.length > 0 && items.every((i) => i.recipeId && i.quantity > 0);
 
   return (
-    <Modal open onClose={onClose} title={isEdit ? "Edit Pesanan" : "Tambah Pesanan"} size="xl">
-      {isEdit && orderLoading ? (
-        <div className="py-8 text-center text-muted-foreground">Memuat detail…</div>
-      ) : (
-        <div className="space-y-4 max-h-[70vh] overflow-y-auto">
-          {/* Basic Info */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Tanggal</label>
-              <DateInput
-                value={date}
-                onChange={(iso) => setDate(iso)}
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Channel</label>
-              <select
-                value={channel}
-                onChange={(e) =>
-                  // SAFETY: the channel select only offers the five literal
-                  // channel options rendered below.
-                  setChannel(e.target.value as (typeof ORDER_CHANNEL_VALUES)[number])
-                }
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              >
-                {CHANNELS.filter((c) => c.value !== "all").map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Cabang</label>
-              <select
-                value={branchId}
-                onChange={(e) => setBranchId(e.target.value)}
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Kode Order</label>
-              <input
-                type="text"
-                value={orderCode}
-                onChange={(e) => setOrderCode(e.target.value)}
-                placeholder="INV/xxx/..."
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Pelanggan</label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Nama pelanggan"
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Catatan</label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Catatan"
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-              />
-            </div>
-          </div>
-
-          {/* Items */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="text-xs text-muted-foreground font-medium">Item</label>
-              <button
-                type="button"
-                onClick={addItem}
-                className="h-7 px-2 rounded border text-xs flex items-center gap-1 hover:bg-muted"
-              >
-                <Plus className="h-3 w-3" /> Tambah Item
-              </button>
-            </div>
-            {/* Mobile: stacked item rows */}
-            <div className="md:hidden space-y-2">
-              {items.map((item, i) => (
-                <div key={i} className="rounded-lg border p-3">
-                  <div className="flex items-start gap-2">
-                    <select
-                      value={item.recipeId}
-                      onChange={(e) => updateItem(i, "recipeId", e.target.value)}
-                      className="h-9 min-w-0 flex-1 rounded border border-input bg-background px-2 text-sm"
-                    >
-                      <option value="">Pilih menu…</option>
-                      {recipes.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => removeItem(i)}
-                      title="Hapus item"
-                      className="shrink-0 p-2 rounded hover:bg-destructive/10 text-destructive"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <div className="mt-2 space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <label className="block text-xs text-muted-foreground">Qty</label>
-                        <input
-                          type="number"
-                          min={1}
-                          value={item.quantity}
-                          onChange={(e) => updateItem(i, "quantity", Number(e.target.value) || 1)}
-                          className="h-9 w-full rounded border border-input bg-background px-2 text-sm text-right tabular-nums"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="block text-xs text-muted-foreground">Harga</label>
-                        <MoneyInput
-                          value={item.price}
-                          onChange={(raw) => updateItem(i, "price", raw ?? 0)}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex h-9 items-center justify-between rounded-md border px-2">
-                      <span className="text-xs text-muted-foreground">Subtotal</span>
-                      <span className="text-sm font-medium tabular-nums">
-                        {formatRp(item.price * item.quantity)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ))}
+    <>
+      <Modal open onClose={onClose} title={isEdit ? "Edit Pesanan" : "Tambah Pesanan"} size="xl">
+        {isEdit && orderLoading ? (
+          <div className="py-8 text-center text-muted-foreground">Memuat detail…</div>
+        ) : (
+          <div className="space-y-4 max-h-[70vh] overflow-y-auto">
+            {/* Basic Info */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Tanggal</label>
+                <DateInput
+                  value={date}
+                  onChange={(iso) => setDate(iso)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Channel</label>
+                <select
+                  value={channel}
+                  onChange={(e) =>
+                    // SAFETY: the channel select only offers the five literal
+                    // channel options rendered below.
+                    setChannel(e.target.value as (typeof ORDER_CHANNEL_VALUES)[number])
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {CHANNELS.filter((c) => c.value !== "all").map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Cabang</label>
+                <select
+                  value={branchId}
+                  onChange={(e) => setBranchId(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Kode Order</label>
+                <input
+                  type="text"
+                  value={orderCode}
+                  onChange={(e) => setOrderCode(e.target.value)}
+                  placeholder="INV/xxx/..."
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Pelanggan</label>
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Nama pelanggan"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">Catatan</label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Catatan"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </div>
             </div>
 
-            {/* Desktop: item table */}
-            <div className="hidden md:block rounded-lg border overflow-hidden">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b bg-muted/50">
-                    <th className="text-left py-2 px-3 font-medium text-xs">Menu</th>
-                    <th className="text-right py-2 px-2 font-medium text-xs w-20">Qty</th>
-                    <th className="text-right py-2 px-2 font-medium text-xs w-28">Harga</th>
-                    <th className="text-right py-2 px-2 font-medium text-xs w-28">Subtotal</th>
-                    <th className="w-8" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((item, i) => {
-                    return (
-                      <tr key={i} className="border-b last:border-b-0">
-                        <td className="py-1.5 px-3">
-                          <select
-                            value={item.recipeId}
-                            onChange={(e) => updateItem(i, "recipeId", e.target.value)}
-                            className="h-8 w-full rounded border border-input bg-background px-2 text-sm"
-                          >
-                            <option value="">Pilih menu…</option>
-                            {recipes.map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.name}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="py-1.5 px-2">
+            {/* Items */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs text-muted-foreground font-medium">Item</label>
+                <button
+                  type="button"
+                  onClick={addItem}
+                  className="h-7 px-2 rounded border text-xs flex items-center gap-1 hover:bg-muted"
+                >
+                  <Plus className="h-3 w-3" /> Tambah Item
+                </button>
+              </div>
+              {/* Mobile: stacked item rows */}
+              <div className="md:hidden space-y-2">
+                {items.map((item, i) => (
+                  <div key={i} className="rounded-lg border p-3">
+                    <div className="flex items-start gap-2">
+                      <select
+                        value={item.recipeId}
+                        onChange={(e) => changeRecipe(i, e.target.value)}
+                        className="h-9 min-w-0 flex-1 rounded border border-input bg-background px-2 text-sm"
+                      >
+                        <option value="">Pilih menu…</option>
+                        {recipes.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => removeItem(i)}
+                        title="Hapus item"
+                        className="shrink-0 p-2 rounded hover:bg-destructive/10 text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="mt-2 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setModifierTarget(i)}
+                          disabled={!item.recipeId}
+                          className="inline-flex h-8 items-center gap-1 rounded border px-2 text-xs hover:bg-muted disabled:opacity-50"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" />
+                          Modifier
+                        </button>
+                        {item.selectedModifiers?.length ? (
+                          <span className="min-w-0 truncate text-xs text-muted-foreground">
+                            {item.selectedModifiers.map((m) => m.name).join(", ")}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Tanpa modifier</span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="block text-xs text-muted-foreground">Qty</label>
                           <input
                             type="number"
                             min={1}
                             value={item.quantity}
                             onChange={(e) => updateItem(i, "quantity", Number(e.target.value) || 1)}
-                            className="h-8 w-full rounded border border-input bg-background px-2 text-sm text-right tabular-nums"
+                            className="h-9 w-full rounded border border-input bg-background px-2 text-sm text-right tabular-nums"
                           />
-                        </td>
-                        <td className="py-1.5 px-2">
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-xs text-muted-foreground">Harga</label>
                           <MoneyInput
                             value={item.price}
                             onChange={(raw) => updateItem(i, "price", raw ?? 0)}
                           />
-                        </td>
-                        <td className="py-1.5 px-2 text-right tabular-nums text-sm">
+                        </div>
+                      </div>
+                      <div className="flex h-9 items-center justify-between rounded-md border px-2">
+                        <span className="text-xs text-muted-foreground">Subtotal</span>
+                        <span className="text-sm font-medium tabular-nums">
                           {formatRp(item.price * item.quantity)}
-                        </td>
-                        <td className="py-1.5 px-1">
-                          <button
-                            type="button"
-                            onClick={() => removeItem(i)}
-                            className="p-1 rounded hover:bg-destructive/10 text-destructive"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop: item table */}
+              <div className="hidden md:block rounded-lg border overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b bg-muted/50">
+                      <th className="text-left py-2 px-3 font-medium text-xs">Menu</th>
+                      <th className="text-right py-2 px-2 font-medium text-xs w-20">Qty</th>
+                      <th className="text-right py-2 px-2 font-medium text-xs w-28">Harga</th>
+                      <th className="text-right py-2 px-2 font-medium text-xs w-28">Subtotal</th>
+                      <th className="w-8" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((item, i) => {
+                      return (
+                        <tr key={i} className="border-b last:border-b-0">
+                          <td className="py-1.5 px-3">
+                            <select
+                              value={item.recipeId}
+                              onChange={(e) => changeRecipe(i, e.target.value)}
+                              className="h-8 w-full rounded border border-input bg-background px-2 text-sm"
+                            >
+                              <option value="">Pilih menu…</option>
+                              {recipes.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name}
+                                </option>
+                              ))}
+                            </select>
+                            <div className="mt-1 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setModifierTarget(i)}
+                                disabled={!item.recipeId}
+                                className="inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[11px] hover:bg-muted disabled:opacity-50"
+                              >
+                                <SlidersHorizontal className="h-3 w-3" />
+                                Modifier
+                              </button>
+                              {item.selectedModifiers?.length ? (
+                                <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                                  {item.selectedModifiers.map((m) => m.name).join(", ")}
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="number"
+                              min={1}
+                              value={item.quantity}
+                              onChange={(e) =>
+                                updateItem(i, "quantity", Number(e.target.value) || 1)
+                              }
+                              className="h-8 w-full rounded border border-input bg-background px-2 text-sm text-right tabular-nums"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <MoneyInput
+                              value={item.price}
+                              onChange={(raw) => updateItem(i, "price", raw ?? 0)}
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 text-right tabular-nums text-sm">
+                            {formatRp(item.price * item.quantity)}
+                          </td>
+                          <td className="py-1.5 px-1">
+                            <button
+                              type="button"
+                              onClick={() => removeItem(i)}
+                              className="p-1 rounded hover:bg-destructive/10 text-destructive"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Total */}
+            <div className="flex justify-between items-center py-2 border-t">
+              <span className="text-sm font-medium">Total</span>
+              <span className="text-lg font-semibold tabular-nums">{formatRp(subtotal)}</span>
+            </div>
+
+            {/* Actions */}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-9 px-4 rounded-md border text-sm"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => saveMutation.mutate()}
+                disabled={!isValid || saveMutation.isPending}
+                className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50"
+              >
+                {saveMutation.isPending
+                  ? "Menyimpan…"
+                  : isEdit
+                    ? "Simpan Perubahan"
+                    : "Buat Pesanan"}
+              </button>
             </div>
           </div>
+        )}
+      </Modal>
 
-          {/* Total */}
-          <div className="flex justify-between items-center py-2 border-t">
-            <span className="text-sm font-medium">Total</span>
-            <span className="text-lg font-semibold tabular-nums">{formatRp(subtotal)}</span>
-          </div>
-
-          {/* Actions */}
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="h-9 px-4 rounded-md border text-sm">
-              Batal
-            </button>
-            <button
-              type="button"
-              onClick={() => saveMutation.mutate()}
-              disabled={!isValid || saveMutation.isPending}
-              className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50"
-            >
-              {saveMutation.isPending ? "Menyimpan…" : isEdit ? "Simpan Perubahan" : "Buat Pesanan"}
-            </button>
-          </div>
-        </div>
-      )}
-    </Modal>
+      {modifierTarget !== null && modifierRecipe ? (
+        <SalesItemModifierPicker
+          recipe={modifierRecipe}
+          initial={modifierItem?.selectedModifiers ?? []}
+          initialNotes={modifierItem?.notes ?? ""}
+          onClose={() => setModifierTarget(null)}
+          onConfirm={(modifiers, itemNotes) => applyModifiers(modifierTarget, modifiers, itemNotes)}
+        />
+      ) : null}
+    </>
   );
 }

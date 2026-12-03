@@ -63,6 +63,7 @@ function uniq(prefix: string): string {
 interface Seeds {
   admin: AppUser;
   branchId: string;
+  categoryId: string;
   ingredientId: string;
   recipeId: string;
 }
@@ -125,7 +126,13 @@ async function seedIngredients(cost = 1000): Promise<Seeds> {
     .insert(schema.recipeIngredients)
     .values({ recipeId: recipe.id, ingredientId: ingredient.id, quantity: 2 });
 
-  return { admin, branchId: branch.id, ingredientId: ingredient.id, recipeId: recipe.id };
+  return {
+    admin,
+    branchId: branch.id,
+    categoryId: category.id,
+    ingredientId: ingredient.id,
+    recipeId: recipe.id,
+  };
 }
 
 function jakartaToday(): string {
@@ -283,6 +290,125 @@ describe("HPP breakdown — sale-time cost and per-order reconciliation", () => 
       // it cannot reveal the stale price on its own.
       const allocated = breakdown.rows.reduce((sum, r) => sum + r.cost, 0);
       expect(allocated + breakdown.unallocated).toBe(breakdown.totalCogs);
+    },
+  );
+
+  it.skipIf(!hasTestDatabaseUrl)(
+    "splits a recipe-kind add-on into its own menu row and freezes its price",
+    async () => {
+      const s = await seedIngredients(1000);
+
+      // Add-on menu: its own ingredient at Rp500, linked through a modifier.
+      const [addonIngredient] = await db
+        .insert(schema.ingredients)
+        .values({
+          code: uniq("ING-A"),
+          name: "Bahan Add-on",
+          category: "Fresh",
+          skuType: "RM",
+          purchaseUnit: "kg",
+          stockUnit: "kg",
+          conversionFactor: 1,
+          averageCost: 500,
+        })
+        .returning({ id: schema.ingredients.id });
+      await db
+        .insert(schema.inventory)
+        .values({ branchId: s.branchId, ingredientId: addonIngredient.id, quantity: 50 });
+
+      const [addonRecipe] = await db
+        .insert(schema.recipes)
+        .values({
+          categoryId: s.categoryId,
+          code: uniq("R-ADDON"),
+          name: "Es Teh",
+          basePrice: 5000,
+          status: "Active",
+          totalCogs: 500,
+        })
+        .returning({ id: schema.recipes.id });
+      await db.insert(schema.recipeIngredients).values({
+        recipeId: addonRecipe.id,
+        ingredientId: addonIngredient.id,
+        quantity: 1,
+      });
+
+      const [group] = await db
+        .insert(schema.modifierGroups)
+        .values({ code: uniq("MG"), name: "Tambahan" })
+        .returning({ id: schema.modifierGroups.id });
+      await db
+        .insert(schema.recipeModifierGroups)
+        .values({ recipeId: s.recipeId, modifierGroupId: group.id });
+      const [modifier] = await db
+        .insert(schema.modifiers)
+        .values({
+          code: uniq("MOD"),
+          modifierGroupId: group.id,
+          name: "Es Teh",
+          price: 3000,
+          kind: "recipe",
+        })
+        .returning({ id: schema.modifiers.id });
+      await db
+        .insert(schema.modifierRecipes)
+        .values({ modifierId: modifier.id, recipeId: addonRecipe.id, quantity: 1 });
+
+      const order = await posApi.createOrderCore(s.admin, {
+        branchId: s.branchId,
+        channel: "Dine-in",
+        customerName: "Pelanggan Uji",
+        items: [
+          {
+            recipeId: s.recipeId,
+            quantity: 1,
+            price: 13000,
+            selectedModifiers: [
+              { groupId: group.id, modifierId: modifier.id, price: 3000, isExclusion: false },
+            ],
+          },
+        ],
+        paymentMethod: "cash",
+      });
+      expect(order.totalCogs).toBe(2500); // parent 2.000 + add-on 500
+
+      const [soldItem] = await db
+        .select()
+        .from(schema.orderItems)
+        .where(eq(schema.orderItems.orderId, order.id));
+      const [soldModifier] = await db
+        .select()
+        .from(schema.orderItemModifiers)
+        .where(eq(schema.orderItemModifiers.orderItemId, soldItem.id));
+      expect(soldModifier.cogsAtTransaction).toBe(500);
+      expect(soldModifier.priceAtTransaction).toBe(3000);
+
+      const breakdown = await financeApi.getDailyHppBreakdownCore(s.admin, {
+        branchId: s.branchId,
+        date: jakartaToday(),
+      });
+      expect(breakdown.menus).toHaveLength(2);
+      expect(breakdown.menus.find((menu) => menu.recipeId === s.recipeId)).toMatchObject({
+        quantity: 1,
+        cogsFrozen: 2000,
+      });
+      expect(breakdown.menus.find((menu) => menu.recipeId === addonRecipe.id)).toMatchObject({
+        name: "Es Teh",
+        quantity: 1,
+        cogsFrozen: 500,
+      });
+
+      // Re-pricing the add-on ingredient must show up on the add-on row, not
+      // get hidden inside the parent menu.
+      await setAverageCost(addonIngredient.id, 2000);
+      const repriced = await financeApi.getDailyHppBreakdownCore(s.admin, {
+        branchId: s.branchId,
+        date: jakartaToday(),
+      });
+      expect(repriced.menus.find((menu) => menu.recipeId === addonRecipe.id)?.cogsCurrent).toBe(
+        2000,
+      );
+      expect(repriced.menus.find((menu) => menu.recipeId === s.recipeId)?.cogsCurrent).toBe(2000);
     },
   );
 

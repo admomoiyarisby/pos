@@ -255,4 +255,44 @@ describe("ingredient resolver database integration", () => {
       }
     },
   );
+
+  it.skipIf(!hasTestDatabaseUrl)(
+    "a partial exclusion removes the excluded quantity's cost, not just its quantity",
+    async () => {
+      const client = new Client({ connectionString: testDatabaseUrl });
+      await client.connect();
+
+      try {
+        await client.query("BEGIN");
+        const db = drizzle(client, { schema });
+        const fixture = await createResolverFixture(db);
+
+        // The fixture's exclusion ingredient is not in the parent BOM, so add
+        // it: 2 units per parent unit. With BOGO qty 2 → 8 units in the base,
+        // and the exclusion removes 1 × effective 4 = 4 units. Net 4 units.
+        await db.insert(schema.recipeIngredients).values({
+          recipeId: fixture.parentRecipeId,
+          ingredientId: fixture.exclusionIngredientId,
+          quantity: 2,
+        });
+
+        const result = await resolveNewItemIngredients(
+          fixture.parentRecipeId,
+          2,
+          [{ modifierId: fixture.exclusionModifierId, isExclusion: true }],
+          { includeCost: true, tx: db },
+        );
+
+        const excluded = result.ingredients.find(
+          (ingredient) => ingredient.ingredientId === fixture.exclusionIngredientId,
+        );
+        expect(excluded?.quantity).toBe(4);
+        // Rp400 × 4 = Rp1,600, not the full Rp3,200 the base BOM would charge.
+        expect(excluded?.cost).toBe(1600);
+      } finally {
+        await client.query("ROLLBACK");
+        await client.end();
+      }
+    },
+  );
 });

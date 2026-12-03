@@ -13,6 +13,7 @@ import {
   saveFixedCosts,
 } from "#/lib/server/finance";
 import { formatRp } from "#/lib/utils";
+import { classifyExpenseCategory } from "#/lib/expense-categories";
 import MoneyInput from "#/components/MoneyInput";
 
 export const Route = createFileRoute("/_layout/pencatatan-manual")({
@@ -154,9 +155,14 @@ function PencatatanManualPage() {
     return Array.from(names).sort();
   }, [meals]);
 
-  // Get operational expenses (non-fixed-cost categories)
+  // Get operational expenses (everything that is not a fixed-cost bucket).
+  // Waste's "Biaya Operasional" and the older free-text categories must land
+  // here too, not only the manual form's "Operasional".
   const operasionalExpenses = useMemo(() => {
-    return expenses?.find((e) => e.category === "Operasional")?.items ?? [];
+    if (!expenses) return [];
+    return expenses
+      .filter((e) => classifyExpenseCategory(e.category) === "Operasional")
+      .flatMap((e) => e.items.map((item) => ({ ...item, category: e.category })));
   }, [expenses]);
 
   // Month label
@@ -397,7 +403,10 @@ function PencatatanManualPage() {
                   {operasionalExpenses.map((item, i) => (
                     <tr key={item.id} className="border-b last:border-b-0">
                       <td className="py-1.5 px-3 text-muted-foreground">{i + 1}</td>
-                      <td className="py-1.5 px-3">{item.notes ?? "-"}</td>
+                      <td className="py-1.5 px-3">
+                        <div>{item.notes ?? "-"}</div>
+                        <div className="text-xs text-muted-foreground">{item.category}</div>
+                      </td>
                       <td className="py-1.5 px-3 text-muted-foreground text-xs">{item.date}</td>
                       <td className="py-1.5 px-3 text-right tabular-nums">
                         {formatRp(item.amount)}
@@ -434,7 +443,10 @@ function PencatatanManualPage() {
               {operasionalExpenses.map((item) => (
                 <li key={item.id} className="rounded-xl border bg-card px-3.5 py-3 shadow-xs">
                   <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-sm font-medium min-w-0">{item.notes ?? "-"}</span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium">{item.notes ?? "-"}</div>
+                      <div className="text-xs text-muted-foreground">{item.category}</div>
+                    </div>
                     <span className="text-sm font-semibold tabular-nums shrink-0">
                       {formatRp(item.amount)}
                     </span>

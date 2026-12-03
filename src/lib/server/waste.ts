@@ -24,6 +24,7 @@ import type { AppUser } from "./auth";
 import { logSystemAction, logAudit } from "./logging";
 import { branchVisibleClause } from "#/lib/server/branch-visibility";
 import { wasteEntryLifecycle } from "#/lib/lifecycles";
+import { LARGE_WASTE_QUANTITY, LARGE_WASTE_VALUE } from "#/lib/waste-limits";
 import { z } from "zod";
 
 export const getWasteEntries = createServerFn({ method: "GET" })
@@ -131,6 +132,7 @@ const createWasteEntryInput = z
     category: z.enum(["Beban Makan", "Biaya Operasional", "Spoiled", "Denda"]),
     staffName: z.string().optional(),
     notes: z.string().optional(),
+    confirmLargeWaste: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
     const hasIng = !!data.ingredientId;
@@ -143,6 +145,27 @@ const createWasteEntryInput = z
       });
     }
   });
+
+/**
+ * Large-waste guard. A 980-pack dish-soap entry produced Rp9.8M at Pucang;
+ * the value threshold covers expensive/unit-cost mistakes while the quantity
+ * threshold works even for branch_admin, whose average cost is hidden.
+ */
+function assertLargeWasteConfirmed(
+  user: AppUser,
+  quantity: number,
+  valuation: number,
+  confirmed: boolean | undefined,
+) {
+  const requiresConfirmation =
+    quantity >= LARGE_WASTE_QUANTITY ||
+    (user.role !== "branch_admin" && valuation >= LARGE_WASTE_VALUE);
+  if (requiresConfirmation && !confirmed) {
+    throw new Error(
+      "Entri waste ini melebihi batas wajar (qty ≥ 50 atau nilai ≥ Rp1.000.000). Periksa kembali jumlah dan nilai, lalu centang konfirmasi sebelum menyimpan.",
+    );
+  }
+}
 
 export const createWasteEntry = createServerFn({ method: "POST" })
   .validator((data: z.input<typeof createWasteEntryInput>) => createWasteEntryInput.parse(data))
@@ -222,6 +245,8 @@ export async function createWasteEntryCore(
     stockUnit = ing.stockUnit ?? "";
   }
 
+  assertLargeWasteConfirmed(user, data.quantity, valuation, data.confirmLargeWaste);
+
   // Transactional insert + OE + inventory + ledger (ADR 0012 pattern)
   const entry = await db.transaction(async (tx) => {
     const [inserted] = await tx
@@ -246,7 +271,9 @@ export async function createWasteEntryCore(
         category: "Biaya Operasional",
         amount: valuation,
         date: todayDateInputValue(),
-        notes: data.notes ?? `Auto-generated from Waste Entry ${inserted.id}`,
+        notes: data.notes
+          ? `${displayName}: ${data.notes}`
+          : `Waste: ${displayName} (${data.quantity} ${stockUnit})`,
         submittedBy: user.id,
       });
     }
@@ -890,6 +917,7 @@ const createBomWasteEntryInput = z.object({
   category: z.enum(["Beban Makan", "Biaya Operasional", "Spoiled", "Denda"]),
   staffName: z.string().optional(),
   notes: z.string().optional(),
+  confirmLargeWaste: z.boolean().optional(),
 });
 
 /**
@@ -978,6 +1006,7 @@ export async function createBomWasteEntryCore(
       if (!ing) throw new Error("Forbidden: an ingredient is not available to your branch");
 
       const valuation = Math.round(quantity * (ing.averageCost ?? 0));
+      assertLargeWasteConfirmed(user, quantity, valuation, data.confirmLargeWaste);
 
       const [entry] = await tx
         .insert(wasteEntries)
@@ -1002,7 +1031,7 @@ export async function createBomWasteEntryCore(
           category: "Biaya Operasional",
           amount: valuation,
           date: todayDateInputValue(),
-          notes: data.notes ?? `Auto-generated from Waste Entry ${entry.id}`,
+          notes: noteText,
           submittedBy: user.id,
         });
       }

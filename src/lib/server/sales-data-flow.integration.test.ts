@@ -103,6 +103,31 @@ async function seedRecipe(categoryId: string, ingId: string): Promise<string> {
   return recipe.id;
 }
 
+async function seedModifierAddon(
+  recipeId: string,
+  ingId: string,
+): Promise<{ groupId: string; modifierId: string; price: number }> {
+  const [group] = await db
+    .insert(schema.modifierGroups)
+    .values({ code: uniq("MG"), name: "Tambahan" })
+    .returning({ id: schema.modifierGroups.id });
+  await db.insert(schema.recipeModifierGroups).values({ recipeId, modifierGroupId: group.id });
+  const [modifier] = await db
+    .insert(schema.modifiers)
+    .values({
+      code: uniq("MOD"),
+      modifierGroupId: group.id,
+      name: "Extra Bahan",
+      price: 3000,
+      kind: "ingredient",
+    })
+    .returning({ id: schema.modifiers.id });
+  await db
+    .insert(schema.modifierIngredients)
+    .values({ modifierId: modifier.id, ingredientId: ingId, quantity: 1 });
+  return { groupId: group.id, modifierId: modifier.id, price: 3000 };
+}
+
 async function seedUser(role: UserRole, branchId?: string): Promise<AppUser> {
   const id = crypto.randomUUID();
   await db.insert(schema.users).values({
@@ -248,6 +273,108 @@ describe.skipIf(!hasTestDatabaseUrl)("Data Penjualan — stock effects and Kartu
     expect(deleteLedger).toHaveLength(1);
     expect(deleteLedger[0].quantity).toBe(4);
     expect(deleteLedger[0].balance).toBe(0);
+  });
+
+  it("manual order with a modifier includes its cost and preserves it on edit", async () => {
+    const branchId = await seedBranch();
+    const admin = await seedUser("admin_pusat");
+    const [catRow] = await db
+      .insert(schema.categories)
+      .values({ code: uniq("CAT"), name: "Menu" })
+      .returning({ id: schema.categories.id });
+    const ingId = await seedIngredient(); // averageCost 1000
+    const recipeId = await seedRecipe(catRow.id, ingId); // BOM 2 per unit
+    const addon = await seedModifierAddon(recipeId, ingId); // +1 unit
+    await db.insert(schema.inventory).values({ branchId, ingredientId: ingId, quantity: 100 });
+
+    const order = await salesDataApi.createSalesOrderCore(admin, {
+      branchId,
+      channel: "Gofood",
+      items: [
+        {
+          recipeId,
+          quantity: 1,
+          price: 10000,
+          selectedModifiers: [
+            { groupId: addon.groupId, modifierId: addon.modifierId, price: addon.price },
+          ],
+        },
+      ],
+    });
+
+    // Base 2 + add-on 1 = 3 units × Rp1,000 = Rp3,000.
+    const [created] = await db
+      .select({ totalCogs: schema.orders.totalCogs })
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(created.totalCogs).toBe(3000);
+    expect(await inventoryQty(branchId, ingId)).toBe(97);
+
+    const [createdItem] = await db
+      .select()
+      .from(schema.orderItems)
+      .where(eq(schema.orderItems.orderId, order.id));
+    expect(createdItem.cogsAtTransaction).toBe(3000);
+    const [createdModifier] = await db
+      .select()
+      .from(schema.orderItemModifiers)
+      .where(eq(schema.orderItemModifiers.orderItemId, createdItem.id));
+    expect(createdModifier.cogsAtTransaction).toBe(1000); // 1 unit × Rp1,000
+    expect(createdModifier.priceAtTransaction).toBe(3000);
+
+    // Omit selectedModifiers and double the quantity: the existing modifier is
+    // kept and its cost scales with the line (4 base + 2 add-on = 6 units).
+    await salesDataApi.updateSalesOrderCore(admin, {
+      id: order.id,
+      branchId,
+      channel: "Gofood",
+      items: [{ id: createdItem.id, recipeId, quantity: 2, price: 10000 }],
+    });
+    expect(await inventoryQty(branchId, ingId)).toBe(94); // 97 - 3 + 6
+
+    const [updatedOrder] = await db
+      .select({ totalCogs: schema.orders.totalCogs })
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(updatedOrder.totalCogs).toBe(6000);
+
+    const [updatedItem] = await db
+      .select()
+      .from(schema.orderItems)
+      .where(eq(schema.orderItems.orderId, order.id));
+    expect(updatedItem.cogsAtTransaction).toBe(3000); // per unit
+    const [updatedModifier] = await db
+      .select()
+      .from(schema.orderItemModifiers)
+      .where(eq(schema.orderItemModifiers.orderItemId, updatedItem.id));
+    expect(updatedModifier.cogsAtTransaction).toBe(1000);
+    expect(updatedModifier.priceAtTransaction).toBe(3000); // not re-priced on edit
+
+    // An explicit [] removes the modifier: only the base 4 units remain.
+    await salesDataApi.updateSalesOrderCore(admin, {
+      id: order.id,
+      branchId,
+      channel: "Gofood",
+      items: [{ id: updatedItem.id, recipeId, quantity: 2, price: 10000, selectedModifiers: [] }],
+    });
+    expect(await inventoryQty(branchId, ingId)).toBe(96); // 94 + 6 - 4
+
+    const [clearedOrder] = await db
+      .select({ totalCogs: schema.orders.totalCogs })
+      .from(schema.orders)
+      .where(eq(schema.orders.id, order.id));
+    expect(clearedOrder.totalCogs).toBe(4000);
+
+    const [clearedItem] = await db
+      .select()
+      .from(schema.orderItems)
+      .where(eq(schema.orderItems.orderId, order.id));
+    expect(
+      await db
+        .select()
+        .from(schema.orderItemModifiers)
+        .where(eq(schema.orderItemModifiers.orderItemId, clearedItem.id)),
+    ).toHaveLength(0);
   });
 });
 

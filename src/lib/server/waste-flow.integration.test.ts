@@ -511,4 +511,58 @@ describe("Waste — wrong-role and wrong-branch actors are rejected", () => {
       ).rejects.toThrow("Waste entry sudah dibatalkan — tidak dapat diubah");
     },
   );
+
+  it.skipIf(!hasTestDatabaseUrl)(
+    "rejects a large quantity or value until the operator confirms",
+    async () => {
+      const branch = await seedBranch(uniq("WS-L"));
+      const cheap = await seedIngredient(uniq("WS-LCHEAP"), 1000);
+      const expensive = await seedIngredient(uniq("WS-LEXP"), 1_000_000);
+      await seedInventory(branch, cheap, 1000);
+      await seedInventory(branch, expensive, 1000);
+      await db.insert(schema.ingredientBranches).values([
+        { ingredientId: cheap, branchId: branch },
+        { ingredientId: expensive, branchId: branch },
+      ]);
+
+      const ba = await seedUser("branch_admin", branch);
+      const sa = await seedUser("super_admin");
+
+      await expect(
+        waste.createWasteEntryCore(ba, {
+          branchId: branch,
+          ingredientId: cheap,
+          quantity: 50,
+          category: "Biaya Operasional",
+        }),
+      ).rejects.toThrow("melebihi batas wajar");
+
+      const largeQty = await waste.createWasteEntryCore(ba, {
+        branchId: branch,
+        ingredientId: cheap,
+        quantity: 50,
+        category: "Biaya Operasional",
+        confirmLargeWaste: true,
+      });
+      expect(largeQty.valuation).toBe(50000);
+
+      await expect(
+        waste.createWasteEntryCore(sa, {
+          branchId: branch,
+          ingredientId: expensive,
+          quantity: 2,
+          category: "Biaya Operasional",
+        }),
+      ).rejects.toThrow("melebihi batas wajar");
+
+      const largeValue = await waste.createWasteEntryCore(sa, {
+        branchId: branch,
+        ingredientId: expensive,
+        quantity: 2,
+        category: "Biaya Operasional",
+        confirmLargeWaste: true,
+      });
+      expect(largeValue.valuation).toBe(2_000_000);
+    },
+  );
 });

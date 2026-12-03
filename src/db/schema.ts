@@ -699,7 +699,18 @@ export const orderItemModifiers = pgTable(
     modifierId: uuid("modifier_id")
       .notNull()
       .references(() => modifiers.id),
+    /**
+     * Per ordered unit, signed rupiah cost of this modifier at sale time.
+     * Positive for add-ons, negative for exclusions. 0 on rows written before
+     * ADR 0039 (unknown, not free).
+     */
     cogsAtTransaction: integer("cogs_at_transaction").notNull().default(0),
+    /**
+     * Per ordered unit selling price at sale time (ADR 0039). NULL on rows
+     * written before the column existed, so historical per-modifier revenue
+     * cannot be reconstructed.
+     */
+    priceAtTransaction: integer("price_at_transaction"),
     createdAt: timestamp("created_at", { mode: "date" }).defaultNow().notNull(),
   },
   (t) => [index("oim_item_idx").on(t.orderItemId)],

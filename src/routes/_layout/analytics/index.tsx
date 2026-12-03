@@ -185,6 +185,11 @@ function AnalyticsPage() {
   );
   const topSales = analytics?.topSales ?? [];
   const menuSales = analytics?.menuSales ?? [];
+  const modifierSales = analytics?.modifierSales ?? [];
+  const modifierSalesUnknown = analytics?.modifierSalesUnknown ?? 0;
+  const modifierRevenue = modifierSales.reduce((sum, row) => sum + row.revenue, 0);
+  const modifierHpp = modifierSales.reduce((sum, row) => sum + row.hpp, 0);
+  const modifierMargin = modifierRevenue - modifierHpp;
   const topSalesChartData = topSales.map((t) => ({
     recipeId: t.recipeId,
     name: t.name.length > 15 ? t.name.slice(0, 15) + "..." : t.name,
@@ -638,6 +643,124 @@ function AnalyticsPage() {
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            {/* Modifier sales — only rows with a sale-time snapshot (ADR 0039). */}
+            <div>
+              <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Modifier Terjual</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Omzet {formatRp(modifierRevenue)} · HPP {formatRp(modifierHpp)} · Margin{" "}
+                    {formatRp(modifierMargin)}. Hanya transaksi dengan snapshot harga (ADR 0039);
+                    transaksi lama tanpa snapshot tidak dihitung.
+                    {modifierSalesUnknown > 0 ? (
+                      <span className="block">
+                        {modifierSalesUnknown.toLocaleString("id-ID")} porsi modifier lama belum
+                        punya snapshot harga dan tidak masuk tabel ini.
+                      </span>
+                    ) : null}
+                  </p>
+                </div>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {modifierSales.length.toLocaleString("id-ID")} modifier
+                </span>
+              </div>
+
+              {modifierSales.length === 0 ? (
+                <div className="rounded-xl border bg-card p-3.5 text-center text-sm text-muted-foreground">
+                  Belum ada penjualan modifier dengan snapshot harga pada rentang ini.
+                </div>
+              ) : (
+                <>
+                  <div className="lg:hidden space-y-2.5 -mx-4 px-4">
+                    {modifierSales.map((item) => (
+                      <div
+                        key={item.modifierId}
+                        className="rounded-xl border bg-card p-3.5 shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{item.name}</div>
+                            <div className="mt-0.5 text-xs text-muted-foreground">
+                              {item.groupName ?? "Tanpa grup"}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-xs text-muted-foreground">Qty</div>
+                            <div className="text-sm font-semibold tabular-nums">
+                              {item.quantity.toLocaleString("id-ID")}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-2.5 grid grid-cols-3 gap-2 border-t pt-2.5">
+                          <div className="min-w-0">
+                            <div className="text-xs text-muted-foreground">Omzet</div>
+                            <div className="mt-0.5 text-sm tabular-nums">
+                              {formatRp(item.revenue)}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs text-muted-foreground">HPP</div>
+                            <div className="mt-0.5 text-sm tabular-nums">{formatRp(item.hpp)}</div>
+                          </div>
+                          <div className="min-w-0 text-right">
+                            <div className="text-xs text-muted-foreground">Margin</div>
+                            <div
+                              className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                                item.margin >= 0 ? "text-emerald-600" : "text-destructive"
+                              }`}
+                            >
+                              {formatRp(item.margin)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="hidden lg:block rounded-md border overflow-x-auto">
+                    <table className="w-full text-sm min-w-[720px]">
+                      <thead className="border-b bg-muted/50">
+                        <tr>
+                          <th className="px-4 py-3 text-left font-medium">Modifier</th>
+                          <th className="px-4 py-3 text-left font-medium">Grup</th>
+                          <th className="px-4 py-3 text-right font-medium">Qty</th>
+                          <th className="px-4 py-3 text-right font-medium">Omzet</th>
+                          <th className="px-4 py-3 text-right font-medium">HPP</th>
+                          <th className="px-4 py-3 text-right font-medium">Margin</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {modifierSales.map((item) => (
+                          <tr key={item.modifierId} className="border-b">
+                            <td className="px-4 py-3">{item.name}</td>
+                            <td className="px-4 py-3 text-muted-foreground">
+                              {item.groupName ?? "-"}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums">
+                              {item.quantity.toLocaleString("id-ID")}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums">
+                              {formatRp(item.revenue)}
+                            </td>
+                            <td className="px-4 py-3 text-right tabular-nums">
+                              {formatRp(item.hpp)}
+                            </td>
+                            <td
+                              className={`px-4 py-3 text-right font-medium tabular-nums ${
+                                item.margin >= 0 ? "text-emerald-600" : "text-destructive"
+                              }`}
+                            >
+                              {formatRp(item.margin)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Hourly Heatmap */}

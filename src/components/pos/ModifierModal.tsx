@@ -12,6 +12,8 @@ interface ModifierModalProps {
   initialNotes: string;
   onClose: () => void;
   onConfirm: (modifiers: CartModifier[], notes: string) => void;
+  /** Stacking class — Data Penjualan opens this above its own Modal (z-60). */
+  overlayClassName?: string;
 }
 
 export default function ModifierModal({
@@ -20,6 +22,7 @@ export default function ModifierModal({
   initialNotes,
   onClose,
   onConfirm,
+  overlayClassName = "z-50",
 }: ModifierModalProps) {
   // Use React state internally
   let _a = useState(initial);
@@ -98,7 +101,9 @@ export default function ModifierModal({
     // fades, panel zooms from 95%. Exit is instant — the confirm button should
     // respond immediately, and this overlay is conditionally mounted. Off
     // entirely for prefers-reduced-motion.
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
+    <div
+      className={`fixed inset-0 ${overlayClassName} flex items-center justify-center bg-black/50 p-4 animate-in fade-in-0 duration-200 motion-reduce:animate-none`}
+    >
       <div className="w-full max-w-md rounded-xl border bg-card p-4 sm:p-6 shadow-lg max-h-[90vh] overflow-y-auto animate-in fade-in-0 zoom-in-95 duration-200 ease-out motion-reduce:animate-none">
         <div className="flex items-center justify-between mb-4">
           <div>

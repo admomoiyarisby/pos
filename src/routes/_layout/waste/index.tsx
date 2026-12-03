@@ -50,6 +50,7 @@ import { Badge } from "#/components/ui/badge";
 import { getFinancialClassificationLabel } from "#/lib/waste-categories";
 import { openPrintDocument } from "#/lib/print-window";
 import { wasteExportUrl, wastePrintUrl } from "#/lib/print-links";
+import { LARGE_WASTE_QUANTITY, LARGE_WASTE_VALUE } from "#/lib/waste-limits";
 
 interface WasteRow {
   id: string;
@@ -280,9 +281,12 @@ function WastePage() {
   const { entries: initial, ingredients, branches } = Route.useLoaderData();
   const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement>(null);
+  // Branch admins must not see the HPP-derived valuation (qty × averageCost).
+  const isBranchAdmin = user?.role === "branch_admin";
   const [modalOpen, setModalOpen] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [ingredientError, setIngredientError] = useState<string | null>(null);
+  const [confirmLargeWaste, setConfirmLargeWaste] = useState(false);
   const [search, setSearch, committedSearch] = useTableSearch({ debounceMs: 250 });
   // URL-persisted table state: filters (category / date range / sort / neg)
   // plus page, so returning to this page restores the exact list view.
@@ -330,7 +334,7 @@ function WastePage() {
 
   // Sort state (default: date, descending).
   // SAFETY: the sort controls only offer "date"/"category" and "asc"/"desc".
-  const effectiveSortBy = (sortBy ?? "date") as "date" | "category";
+  const effectiveSortBy = (sortBy ?? "date") as "date" | "category" | "valuation";
   // SAFETY: same — only two directions are offered in the UI.
   const effectiveSortDir = (sortDir ?? "desc") as "asc" | "desc";
 
@@ -406,6 +410,7 @@ function WastePage() {
           stockQty,
           stockUnit: i.stockUnit,
           hasInventory: hasRow,
+          averageCost: i.averageCost,
           keywords: [i.code ?? "", i.stockUnit],
         };
       })
@@ -498,6 +503,45 @@ function WastePage() {
     setBomSelection({});
   }, [selectedRecipe?.id, selectedBranchId]);
 
+  // Estimated loss for the confirmation guard and the form preview. For BOM
+  // waste, use the selected lines; otherwise quantity × averageCost/totalCogs.
+  const wasteFormEstimate = useMemo(() => {
+    const qty = Number(quantityValue) || 0;
+    if (wasteTarget === "menu" && menuWasteMode === "bom") {
+      let loss = 0;
+      let maxLineQty = 0;
+      for (const line of bomResult?.lines ?? []) {
+        const selection = bomSelection[line.ingredientId];
+        if (!selection?.checked) continue;
+        const lineQty =
+          selection.qtyOverride ?? Math.max(1, Math.round(line.perPorsi * Math.max(1, qty)));
+        maxLineQty = Math.max(maxLineQty, lineQty);
+        loss += lineQty * (line.averageCost ?? 0);
+      }
+      return { loss, maxLineQty };
+    }
+    const loss =
+      wasteTarget === "menu"
+        ? qty * (selectedRecipe?.totalCogs ?? 0)
+        : qty * (selectedIngredient?.averageCost ?? 0);
+    return { loss, maxLineQty: qty };
+  }, [
+    bomResult,
+    bomSelection,
+    menuWasteMode,
+    quantityValue,
+    selectedIngredient,
+    selectedRecipe,
+    wasteTarget,
+  ]);
+
+  const needsLargeWasteConfirmation = useMemo(() => {
+    if (wasteFormEstimate.maxLineQty >= LARGE_WASTE_QUANTITY) return true;
+    // Branch admins never see averageCost; the quantity guard still applies.
+    if (isBranchAdmin) return false;
+    return wasteFormEstimate.loss >= LARGE_WASTE_VALUE;
+  }, [isBranchAdmin, wasteFormEstimate]);
+
   const { data: entriesData } = useQuery({
     queryKey: ["waste-entries", category, committedSearch],
     queryFn: () =>
@@ -556,6 +600,8 @@ function WastePage() {
         cmp = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
       } else if (effectiveSortBy === "category") {
         cmp = a.category.localeCompare(b.category);
+      } else if (effectiveSortBy === "valuation") {
+        cmp = (a.valuation ?? 0) - (b.valuation ?? 0);
       }
       return effectiveSortDir === "asc" ? cmp : -cmp;
     });
@@ -615,6 +661,7 @@ function WastePage() {
       void queryClient.invalidateQueries({ queryKey: ["inventory-branch"] });
       setModalOpen(false);
       setSubmitError(null);
+      setConfirmLargeWaste(false);
     },
     onError: (err) => {
       setSubmitError(err instanceof Error ? err.message : "Gagal mencatat waste");
@@ -630,6 +677,7 @@ function WastePage() {
       void queryClient.invalidateQueries({ queryKey: ["recipe-bom-waste"] });
       setModalOpen(false);
       setSubmitError(null);
+      setConfirmLargeWaste(false);
     },
     onError: (err) => {
       setSubmitError(err instanceof Error ? err.message : "Gagal mencatat waste BOM");
@@ -696,6 +744,12 @@ function WastePage() {
       );
       return;
     }
+    if (needsLargeWasteConfirmation && !confirmLargeWaste) {
+      setSubmitError(
+        "Entri ini melebihi batas wajar. Periksa kembali jumlah dan nilai, lalu centang konfirmasi sebelum menyimpan.",
+      );
+      return;
+    }
     if (wasteTarget === "menu") {
       if (!selectedRecipe) {
         setIngredientError("Pilih menu terlebih dahulu");
@@ -728,6 +782,7 @@ function WastePage() {
               .parse(formText(fd, "category")),
             staffName: formText(fd, "staffName") || undefined,
             notes: formText(fd, "notes") || undefined,
+            confirmLargeWaste: confirmLargeWaste || undefined,
           },
         });
         return;
@@ -743,6 +798,7 @@ function WastePage() {
           .parse(formText(fd, "category")),
         staffName: formText(fd, "staffName") || undefined,
         notes: formText(fd, "notes") || undefined,
+        confirmLargeWaste: confirmLargeWaste || undefined,
       };
       void createMutation.mutateAsync({ data });
       return;
@@ -762,6 +818,7 @@ function WastePage() {
         .parse(formText(fd, "category")),
       staffName: formText(fd, "staffName") || undefined,
       notes: formText(fd, "notes") || undefined,
+      confirmLargeWaste: confirmLargeWaste || undefined,
     };
     void createMutation.mutateAsync({ data });
   };
@@ -798,8 +855,6 @@ function WastePage() {
 
   usePageTitle("Waste", "Pencatatan sisa produksi, jatah makan, dan barang rusak");
 
-  // Branch admins must not see the HPP-derived valuation (qty × averageCost).
-  const isBranchAdmin = user?.role === "branch_admin";
   // Only super_admin (all branches) and area_manager (assigned branches) may cancel.
   const canCancel = user?.role === "super_admin" || user?.role === "area_manager";
 
@@ -1021,6 +1076,10 @@ function WastePage() {
       0,
     );
   }, [filteredEntries]);
+  const activeEntryCount = useMemo(
+    () => filteredEntries.filter((e) => e.status !== "Cancelled").length,
+    [filteredEntries],
+  );
 
   const wasteCategories = ["Beban Makan", "Biaya Operasional", "Spoiled", "Denda"] as const;
   const totalPages = Math.ceil(filteredEntries.length / 15) || 1;
@@ -1070,12 +1129,13 @@ function WastePage() {
               </div>
               <div className="hidden sm:flex flex-col items-end gap-1 shrink-0">
                 <span className="text-xs text-muted-foreground">
-                  {filteredEntries.length} entri • {formatRupiah(totalValuation)}
+                  {activeEntryCount} aktif • {filteredEntries.length} entri •{" "}
+                  {formatRupiah(totalValuation)}
                 </span>
               </div>
               <div className="sm:hidden shrink-0 text-right">
                 <div className="text-[11px] text-muted-foreground">
-                  {filteredEntries.length} entri
+                  {activeEntryCount} aktif / {filteredEntries.length} entri
                 </div>
               </div>
             </div>
@@ -1129,6 +1189,7 @@ function WastePage() {
               onClick={() => {
                 setModalOpen(true);
                 setIngredientError(null);
+                setConfirmLargeWaste(false);
               }}
               className="inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-4 rounded-xl sm:rounded-md bg-primary text-primary-foreground text-sm font-medium shadow-sm hover:bg-primary/90 active:scale-[0.98] transition-all w-full sm:w-auto"
             >
@@ -1248,6 +1309,7 @@ function WastePage() {
             >
               <option value="date">Tanggal</option>
               <option value="category">Kategori</option>
+              <option value="valuation">Nilai Kerugian</option>
             </select>
             <button
               type="button"
@@ -1747,6 +1809,27 @@ function WastePage() {
               />
             </div>
           </div>
+          {!isBranchAdmin && (wasteTarget !== "menu" || menuWasteMode === "porsi") && (
+            <p className="text-xs text-muted-foreground">
+              Estimasi kerugian:{" "}
+              <span className="font-medium">{formatRupiah(wasteFormEstimate.loss)}</span>
+            </p>
+          )}
+          {needsLargeWasteConfirmation && (
+            <label className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <input
+                type="checkbox"
+                checked={confirmLargeWaste}
+                onChange={(e) => setConfirmLargeWaste(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-amber-600"
+              />
+              <span>
+                Entri ini melebihi batas wajar
+                {!isBranchAdmin ? ` (estimasi ${formatRupiah(wasteFormEstimate.loss)})` : ""}. Saya
+                sudah memeriksa jumlah dan nilai sebelum menyimpan.
+              </span>
+            </label>
+          )}
           {showStaffField && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Nama Staff (untuk Denda)</label>
@@ -1769,7 +1852,10 @@ function WastePage() {
           <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end sm:border-0 sm:pt-2">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={() => {
+                setModalOpen(false);
+                setConfirmLargeWaste(false);
+              }}
               className="h-11 w-full rounded-xl border px-4 text-sm sm:h-9 sm:w-auto sm:rounded-md"
             >
               Batal

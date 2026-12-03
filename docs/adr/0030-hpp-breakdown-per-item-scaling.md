@@ -4,6 +4,11 @@
 > sale time, the residual is reconciled per order, and `unallocated` is limited
 > to orders with no line items. The per-line (never per-day) scaling principle
 > and the explicit residual line remain in force.
+>
+> **Also superseded in part by ADR 0038.** Data Penjualan no longer prices new
+> manual orders from `recipes.total_cogs × quantity`; both item-level write
+> paths now use `resolveNewItemIngredients` (base BOM, child recipes, modifiers
+> and exclusions) as the ledger COGS basis.
 
 ## Context
 

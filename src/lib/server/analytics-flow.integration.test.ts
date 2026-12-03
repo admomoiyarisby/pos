@@ -299,6 +299,8 @@ describe("Sales analytics aggregate", () => {
         orderItemId: item.id,
         modifierGroupId: group.id,
         modifierId: modifier.id,
+        priceAtTransaction: 5000,
+        cogsAtTransaction: 1000,
       });
 
       const result = await finance.getSalesAnalyticsCore(admin, {
@@ -332,6 +334,21 @@ describe("Sales analytics aggregate", () => {
           },
         ]),
       );
+
+      // Modifier revenue/HPP comes from the frozen snapshot and scales with
+      // the parent line's ordered quantity.
+      expect(result.modifierSales).toEqual([
+        {
+          modifierId: modifier.id,
+          name: "Ice Tea",
+          groupName: "Add Ons",
+          quantity: 3,
+          revenue: 15000,
+          hpp: 3000,
+          margin: 12000,
+        },
+      ]);
+      expect(result.modifierSalesUnknown).toBe(0);
     },
   );
 });

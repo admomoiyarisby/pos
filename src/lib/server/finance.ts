@@ -12,6 +12,8 @@ import {
   ingredients,
   orderItemModifiers,
   modifierRecipes,
+  modifierGroups,
+  modifiers,
   periodLogs,
   periodBalances,
   stockOpnames,
@@ -53,13 +55,14 @@ import { requireOpenPeriod } from "./period-lock";
 import { USAGE_SOURCE_ORDER, usageSourceSql } from "./usage-source";
 import type { UsageSource } from "./usage-source";
 import type { AppUser } from "./auth";
-import { resolvePersistedItemsIngredients } from "./ingredient-resolver";
+import { resolvePersistedItemsIngredients, resolveRecipeUnitCosts } from "./ingredient-resolver";
 import { logSystemAction, logAudit } from "./logging";
 import { escapeHtml, formatRupiah } from "./html-utils";
 import { buildDailyPnl, summarizePnl, type DailyPnl, type OrderAggregate } from "#/lib/finance-pnl";
 import { allocateHpp, compareMenuCogs, type HppItemInput } from "#/lib/finance-hpp";
 import type { MenuCogsLine, MenuCogsRow } from "#/lib/finance-hpp";
 import { channelLabel as orderChannelLabel } from "#/lib/order-channels";
+import { classifyExpenseCategory, type ExpenseBucket } from "#/lib/expense-categories";
 import type { SalesStatusScope } from "#/lib/dashboard-range";
 import type { OrderStatus } from "#/lib/order-lifecycle";
 
@@ -861,20 +864,99 @@ export async function getDailyHppBreakdownCore(
     dayTotalCogs,
   );
 
+  // Recipe-kind add-ons are sold as a modifier, never as an order item of their
+  // own. Split their frozen cost out of the parent menu so "HPP per Menu" can
+  // show the add-on as its own line. Ingredient-kind modifiers have no menu
+  // identity and stay inside the parent; exclusions stay there too (they are
+  // adjustments to the parent, not a sold portion). `priceAtTransaction IS
+  // NULL` marks pre-ADR-0039 rows whose modifier cost was never captured — they
+  // stay in the parent rather than inventing a split.
+  const itemIds = itemRows.map((row) => row.orderItemId);
+  const modifierRows =
+    itemIds.length > 0
+      ? await db
+          .select({
+            orderItemId: orderItemModifiers.orderItemId,
+            cogsAtTransaction: orderItemModifiers.cogsAtTransaction,
+            priceAtTransaction: orderItemModifiers.priceAtTransaction,
+            isExclusion: modifiers.isExclusion,
+            addonRecipeId: modifierRecipes.recipeId,
+            addonQuantity: modifierRecipes.quantity,
+          })
+          .from(orderItemModifiers)
+          .innerJoin(modifiers, eq(orderItemModifiers.modifierId, modifiers.id))
+          .leftJoin(modifierRecipes, eq(orderItemModifiers.modifierId, modifierRecipes.modifierId))
+          .where(inArray(orderItemModifiers.orderItemId, itemIds))
+      : [];
+
+  const addonRecipeIds: string[] = [];
+  const modifierRowsByItem = new Map<
+    string,
+    Array<{ cogsAtTransaction: number; addonRecipeId: string; addonQuantity: number }>
+  >();
+  for (const row of modifierRows) {
+    // Split only rows with a frozen cost. Pre-ADR-0039 rows have cogs 0 and no
+    // price; they stay inside the parent instead of rendering a zero-cost
+    // add-on that was actually charged.
+    const hasFrozenCost = row.priceAtTransaction !== null || row.cogsAtTransaction !== 0;
+    if (!hasFrozenCost || row.isExclusion || !row.addonRecipeId) continue;
+    const addonQuantity = Number(row.addonQuantity ?? 0);
+    if (!(addonQuantity > 0)) continue;
+    addonRecipeIds.push(row.addonRecipeId);
+    const list = modifierRowsByItem.get(row.orderItemId) ?? [];
+    list.push({
+      cogsAtTransaction: Number(row.cogsAtTransaction),
+      addonRecipeId: row.addonRecipeId,
+      addonQuantity,
+    });
+    modifierRowsByItem.set(row.orderItemId, list);
+  }
+
+  const uniqueAddonRecipeIds = [...new Set(addonRecipeIds)];
+  const addonRecipeMeta =
+    uniqueAddonRecipeIds.length > 0
+      ? await db
+          .select({ id: recipes.id, name: recipes.name, alias: recipes.alias })
+          .from(recipes)
+          .where(inArray(recipes.id, uniqueAddonRecipeIds))
+      : [];
+  const addonUnitCosts = await resolveRecipeUnitCosts(uniqueAddonRecipeIds);
+  const addonMetaById = new Map(addonRecipeMeta.map((recipe) => [recipe.id, recipe]));
+
   // Per-menu reconciliation from the same resolved lines. `currentCost` is the
   // identical composition at today's average cost, so a frozen line and a live
   // one compare apples to apples (modifiers and exclusions included).
   const menuLines: MenuCogsLine[] = [];
   for (const row of itemRows) {
     const resolvedItem = resolved.get(row.orderItemId);
-    const currentCogs =
+    const currentLineCogs =
       resolvedItem?.ingredients.reduce((sum, ing) => sum + (ing.currentCost ?? 0), 0) ?? 0;
+    let parentFrozen = Number(row.cogsAtTransaction);
+    let parentCurrent = currentLineCogs / (row.quantity || 1);
+
+    for (const modifier of modifierRowsByItem.get(row.orderItemId) ?? []) {
+      const addonCurrent = addonUnitCosts.get(modifier.addonRecipeId) ?? 0;
+      parentFrozen -= modifier.cogsAtTransaction;
+      parentCurrent -= addonCurrent * modifier.addonQuantity;
+
+      const meta = addonMetaById.get(modifier.addonRecipeId);
+      menuLines.push({
+        recipeId: modifier.addonRecipeId,
+        name: meta?.alias ?? meta?.name ?? modifier.addonRecipeId,
+        quantity: row.quantity * modifier.addonQuantity,
+        cogsAtTransaction: modifier.cogsAtTransaction / modifier.addonQuantity,
+        currentCogs: addonCurrent,
+      });
+    }
+
     menuLines.push({
       recipeId: row.recipeId,
       name: row.recipeName,
       quantity: row.quantity,
-      cogsAtTransaction: Number(row.cogsAtTransaction),
-      currentCogs: currentCogs / (row.quantity || 1),
+      // Per-unit rounding can make the split drift by a rupiah; the menu table
+      // is diagnostic, so clamp instead of rendering a negative menu cost.
+      cogsAtTransaction: Math.max(0, parentFrozen),
+      currentCogs: Math.max(0, parentCurrent),
     });
   }
 
@@ -1798,6 +1880,20 @@ export interface SalesAnalytics {
     totalQty: number;
     directRevenue: number;
   }[];
+  /** Modifier options actually sold, from the sale-time price/cost snapshot
+   *  (ADR 0039). Historical rows with no snapshot are intentionally absent. */
+  modifierSales: {
+    modifierId: string;
+    name: string;
+    groupName: string | null;
+    quantity: number;
+    revenue: number;
+    hpp: number;
+    margin: number;
+  }[];
+  /** Historical non-exclusion modifier portions without a price snapshot
+   *  (pre-ADR-0039). Disclosed so an empty report is not mistaken for a bug. */
+  modifierSalesUnknown: number;
   /** Void orders in the same range and branch — excluded from every figure
    *  above, but a total that drops them silently cannot be reconciled. */
   voidOrders: { count: number; amount: number };
@@ -1863,7 +1959,15 @@ export async function getSalesAnalyticsCore(
   ];
   const saleClauses = [...baseClauses, salesStatusClause(scope)];
 
-  const [[voidAgg], channelData, statusBreakdown, directSales, addonSales] = await Promise.all([
+  const [
+    [voidAgg],
+    channelData,
+    statusBreakdown,
+    directSales,
+    addonSales,
+    modifierSalesRaw,
+    modifierSalesUnknownRow,
+  ] = await Promise.all([
     // Reported once, under every scope: void is excluded from the population,
     // not filtered by it, so the number never becomes zero just because the
     // operator is looking at completed orders only.
@@ -1927,8 +2031,54 @@ export async function getSalesAnalyticsCore(
       .innerJoin(orderItems, eq(orderItemModifiers.orderItemId, orderItems.id))
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .innerJoin(modifierRecipes, eq(orderItemModifiers.modifierId, modifierRecipes.modifierId))
-      .where(and(...saleClauses))
+      .innerJoin(modifiers, eq(orderItemModifiers.modifierId, modifiers.id))
+      // An exclusion is not a sold portion. Recipe-kind exclusions (ADR-0014
+      // keeps exclusion independent of kind) must not inflate add-on qty.
+      .where(and(...saleClauses, eq(modifiers.isExclusion, false)))
       .groupBy(modifierRecipes.recipeId),
+
+    // Modifier revenue/HPP from the frozen snapshot. Only rows with a price
+    // snapshot (ADR 0039) are counted; pre-migration rows stay out rather than
+    // being priced at today's menu price.
+    db
+      .select({
+        modifierId: orderItemModifiers.modifierId,
+        quantity: sql<number>`COALESCE(SUM(${orderItems.quantity}), 0)`,
+        revenue: sql<number>`COALESCE(SUM(${orderItemModifiers.priceAtTransaction} * ${orderItems.quantity}), 0)`,
+        hpp: sql<number>`COALESCE(SUM(${orderItemModifiers.cogsAtTransaction} * ${orderItems.quantity}), 0)`,
+      })
+      .from(orderItemModifiers)
+      .innerJoin(orderItems, eq(orderItemModifiers.orderItemId, orderItems.id))
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .innerJoin(modifiers, eq(orderItemModifiers.modifierId, modifiers.id))
+      .where(
+        and(
+          ...saleClauses,
+          eq(modifiers.isExclusion, false),
+          isNotNull(orderItemModifiers.priceAtTransaction),
+        ),
+      )
+      .groupBy(orderItemModifiers.modifierId)
+      .orderBy(sql`SUM(${orderItems.quantity}) DESC`),
+
+    // How much of the population the snapshot report cannot see. Kept
+    // explicit so a zero-row "Modifier Terjual" on a busy historical range
+    // reads as "no snapshot yet", not "no modifiers were sold".
+    db
+      .select({
+        quantity: sql<number>`COALESCE(SUM(${orderItems.quantity}), 0)`,
+      })
+      .from(orderItemModifiers)
+      .innerJoin(orderItems, eq(orderItemModifiers.orderItemId, orderItems.id))
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .innerJoin(modifiers, eq(orderItemModifiers.modifierId, modifiers.id))
+      .where(
+        and(
+          ...saleClauses,
+          eq(modifiers.isExclusion, false),
+          isNull(orderItemModifiers.priceAtTransaction),
+        ),
+      ),
   ]);
 
   // One metadata fetch for every recipe that appears as a direct line or an
@@ -1950,6 +2100,39 @@ export async function getSalesAnalyticsCore(
           .where(inArray(recipes.id, recipeIds))
       : [];
   const metaById = new Map(recipeMeta.map((r) => [r.id, r]));
+
+  const modifierIds = modifierSalesRaw.map((row) => row.modifierId);
+  const modifierMeta =
+    modifierIds.length > 0
+      ? await db
+          .select({
+            id: modifiers.id,
+            name: modifiers.name,
+            alias: modifiers.alias,
+            groupName: modifierGroups.name,
+          })
+          .from(modifiers)
+          .leftJoin(modifierGroups, eq(modifiers.modifierGroupId, modifierGroups.id))
+          .where(inArray(modifiers.id, modifierIds))
+      : [];
+  const modifierMetaById = new Map(modifierMeta.map((row) => [row.id, row]));
+
+  const modifierSales = modifierSalesRaw
+    .map((row) => {
+      const meta = modifierMetaById.get(row.modifierId);
+      const revenue = Number(row.revenue);
+      const hpp = Number(row.hpp);
+      return {
+        modifierId: row.modifierId,
+        name: meta?.alias ?? meta?.name ?? row.modifierId,
+        groupName: meta?.groupName ?? null,
+        quantity: Number(row.quantity),
+        revenue,
+        hpp,
+        margin: revenue - hpp,
+      };
+    })
+    .sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name));
 
   const directById = new Map(directSales.map((t) => [t.recipeId, t]));
   const addonById = new Map(addonSales.map((t) => [t.recipeId, t]));
@@ -2000,6 +2183,8 @@ export async function getSalesAnalyticsCore(
     })),
     topSales,
     menuSales,
+    modifierSales,
+    modifierSalesUnknown: Number(modifierSalesUnknownRow[0]?.quantity ?? 0),
     voidOrders: {
       count: Number(voidAgg?.count ?? 0),
       amount: Number(voidAgg?.amount ?? 0),
@@ -2607,19 +2792,23 @@ export interface RecipeHpp {
   id: string;
   name: string;
   code: string;
+  basePrice: number;
   totalCogs: number;
 }
 
 export const getRecipesWithHpp = createServerFn({ method: "GET" })
   .validator((data: { branchId?: string }) => data)
   .handler(async ({ data: _data }): Promise<RecipeHpp[]> => {
-    await requireRole("super_admin");
+    // Data Penjualan's create/edit form is open to Admin Pusat too; the recipe
+    // list is the form's menu picker, not a finance-only report.
+    await requireRole("super_admin", "admin_pusat");
 
     const result = await db
       .select({
         id: recipes.id,
         name: recipes.name,
         code: recipes.code,
+        basePrice: recipes.basePrice,
         totalCogs: recipes.totalCogs,
       })
       .from(recipes)
@@ -2628,6 +2817,7 @@ export const getRecipesWithHpp = createServerFn({ method: "GET" })
 
     return result.map((r) => ({
       ...r,
+      basePrice: Number(r.basePrice),
       totalCogs: Number(r.totalCogs),
     }));
   });
@@ -2644,7 +2834,10 @@ export const getEmployeeMealSummary = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<EmployeeMealSummary[]> => {
     await requireRole("super_admin");
 
-    const conditions = [eq(wasteEntries.category, "Beban Makan")];
+    const conditions = [
+      eq(wasteEntries.category, "Beban Makan"),
+      eq(wasteEntries.status, "Active"),
+    ];
     if (data.branchId) conditions.push(eq(wasteEntries.branchId, data.branchId));
     if (data.dateFrom)
       conditions.push(
@@ -2749,104 +2942,131 @@ export interface PencatatanManualSummary {
   pusat: number;
 }
 
+export interface PencatatanManualSummaryInput {
+  branchId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  christopher?: number;
+}
+
 export const getPencatatanManualSummary = createServerFn({ method: "GET" })
-  .validator(
-    (data: { branchId?: string; dateFrom?: string; dateTo?: string; christopher?: number }) => data,
-  )
+  .validator((data: PencatatanManualSummaryInput) => data)
   .handler(async ({ data }): Promise<PencatatanManualSummary> => {
-    await requireRole("super_admin");
-
-    // Get expenses by category
-    const expenseConditions = [];
-    if (data.branchId) expenseConditions.push(eq(operationalExpenses.branchId, data.branchId));
-    if (data.dateFrom) expenseConditions.push(gte(operationalExpenses.date, data.dateFrom));
-    if (data.dateTo) expenseConditions.push(lte(operationalExpenses.date, data.dateTo));
-
-    const expenses = await db
-      .select({
-        category: operationalExpenses.category,
-        total: sql<number>`COALESCE(SUM(${operationalExpenses.amount}), 0)`,
-      })
-      .from(operationalExpenses)
-      .where(expenseConditions.length > 0 ? and(...expenseConditions) : undefined)
-      .groupBy(operationalExpenses.category);
-
-    const expenseMap = new Map<string, number>();
-    for (const row of expenses) {
-      expenseMap.set(row.category, Number(row.total));
-    }
-
-    // Get employee meal total from waste
-    const wasteConditions = [eq(wasteEntries.category, "Beban Makan")];
-    if (data.branchId) wasteConditions.push(eq(wasteEntries.branchId, data.branchId));
-    if (data.dateFrom)
-      wasteConditions.push(
-        sql`DATE((${wasteEntries.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') >= ${data.dateFrom}`,
-      );
-    if (data.dateTo)
-      wasteConditions.push(
-        sql`DATE((${wasteEntries.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') <= ${data.dateTo}`,
-      );
-
-    const [wasteResult] = await db
-      .select({ total: sql<number>`COALESCE(SUM(${wasteEntries.valuation}), 0)` })
-      .from(wasteEntries)
-      .where(and(...wasteConditions));
-
-    // Get order totals
-    const orderConditions = [];
-    if (data.branchId) orderConditions.push(eq(orders.branchId, data.branchId));
-    if (data.dateFrom)
-      orderConditions.push(
-        sql`DATE((${orders.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') >= ${data.dateFrom}`,
-      );
-    if (data.dateTo)
-      orderConditions.push(
-        sql`DATE((${orders.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') <= ${data.dateTo}`,
-      );
-
-    const [orderResult] = await db
-      .select({
-        totalCogs: sql<number>`COALESCE(SUM(${orders.totalCogs}), 0)`,
-        totalAmount: sql<number>`COALESCE(SUM(${orders.totalAmount}), 0)`,
-      })
-      .from(orders)
-      .where(orderConditions.length > 0 ? and(...orderConditions) : undefined);
-
-    const biayaMakanStaff = Number(wasteResult?.total ?? 0);
-    const biayaOperasional = expenseMap.get("Operasional") ?? 0;
-    const biayaGaji = expenseMap.get("Gaji") ?? 0;
-    const biayaListrikAir = expenseMap.get("ListrikAir") ?? 0;
-    const biayaWifi = expenseMap.get("Wifi") ?? 0;
-    const biayaSewa = expenseMap.get("Sewa") ?? 0;
-    const total =
-      biayaMakanStaff + biayaOperasional + biayaGaji + biayaListrikAir + biayaWifi + biayaSewa;
-
-    const hpp = Number(orderResult?.totalCogs ?? 0);
-    const piutangPenjualan = Number(orderResult?.totalAmount ?? 0);
-    const profitMargin = piutangPenjualan - hpp;
-    const nettProfit = profitMargin - total;
-    const biayaFranchise = piutangPenjualan * 0.05;
-    const christopher = data.christopher ?? 0;
-    const pusat = nettProfit - biayaFranchise - christopher;
-
-    return {
-      biayaMakanStaff,
-      biayaOperasional,
-      biayaGaji,
-      biayaListrikAir,
-      biayaWifi,
-      biayaSewa,
-      total,
-      hpp,
-      piutangPenjualan,
-      profitMargin,
-      nettProfit,
-      biayaFranchise,
-      christopher,
-      pusat,
-    };
+    const user = await requireRole("super_admin");
+    return getPencatatanManualSummaryCore(user, data);
   });
+
+/** User-parameterized core (ADR 0015) so the summary is testable without a session. */
+export async function getPencatatanManualSummaryCore(
+  user: AppUser,
+  data: PencatatanManualSummaryInput,
+): Promise<PencatatanManualSummary> {
+  if (user.role !== "super_admin") {
+    throw new Error(`Forbidden: insufficient role (user ${user.id} has role "${user.role}")`);
+  }
+
+  // Get expenses by category
+  const expenseConditions = [];
+  if (data.branchId) expenseConditions.push(eq(operationalExpenses.branchId, data.branchId));
+  if (data.dateFrom) expenseConditions.push(gte(operationalExpenses.date, data.dateFrom));
+  if (data.dateTo) expenseConditions.push(lte(operationalExpenses.date, data.dateTo));
+
+  const expenses = await db
+    .select({
+      category: operationalExpenses.category,
+      total: sql<number>`COALESCE(SUM(${operationalExpenses.amount}), 0)`,
+    })
+    .from(operationalExpenses)
+    .where(expenseConditions.length > 0 ? and(...expenseConditions) : undefined)
+    .groupBy(operationalExpenses.category);
+
+  const expenseBuckets = {
+    Gaji: 0,
+    ListrikAir: 0,
+    Wifi: 0,
+    Sewa: 0,
+    Operasional: 0,
+  } satisfies Record<ExpenseBucket, number>;
+  for (const row of expenses) {
+    expenseBuckets[classifyExpenseCategory(row.category)] += Number(row.total);
+  }
+
+  // Get employee meal total from waste. Cancelled entries are reversed
+  // (stock restored, no expense left), so they must not count as staff
+  // benefit. Soft-deleted rows intentionally keep their stock/cost effect.
+  const wasteConditions = [
+    eq(wasteEntries.category, "Beban Makan"),
+    eq(wasteEntries.status, "Active"),
+  ];
+  if (data.branchId) wasteConditions.push(eq(wasteEntries.branchId, data.branchId));
+  if (data.dateFrom)
+    wasteConditions.push(
+      sql`DATE((${wasteEntries.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') >= ${data.dateFrom}`,
+    );
+  if (data.dateTo)
+    wasteConditions.push(
+      sql`DATE((${wasteEntries.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') <= ${data.dateTo}`,
+    );
+
+  const [wasteResult] = await db
+    .select({ total: sql<number>`COALESCE(SUM(${wasteEntries.valuation}), 0)` })
+    .from(wasteEntries)
+    .where(and(...wasteConditions));
+
+  // Get order totals
+  const orderConditions = [];
+  if (data.branchId) orderConditions.push(eq(orders.branchId, data.branchId));
+  if (data.dateFrom)
+    orderConditions.push(
+      sql`DATE((${orders.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') >= ${data.dateFrom}`,
+    );
+  if (data.dateTo)
+    orderConditions.push(
+      sql`DATE((${orders.createdAt} AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jakarta') <= ${data.dateTo}`,
+    );
+
+  const [orderResult] = await db
+    .select({
+      totalCogs: sql<number>`COALESCE(SUM(${orders.totalCogs}), 0)`,
+      totalAmount: sql<number>`COALESCE(SUM(${orders.totalAmount}), 0)`,
+    })
+    .from(orders)
+    .where(orderConditions.length > 0 ? and(...orderConditions) : undefined);
+
+  const biayaMakanStaff = Number(wasteResult?.total ?? 0);
+  const biayaOperasional = expenseBuckets.Operasional;
+  const biayaGaji = expenseBuckets.Gaji;
+  const biayaListrikAir = expenseBuckets.ListrikAir;
+  const biayaWifi = expenseBuckets.Wifi;
+  const biayaSewa = expenseBuckets.Sewa;
+  const total =
+    biayaMakanStaff + biayaOperasional + biayaGaji + biayaListrikAir + biayaWifi + biayaSewa;
+
+  const hpp = Number(orderResult?.totalCogs ?? 0);
+  const piutangPenjualan = Number(orderResult?.totalAmount ?? 0);
+  const profitMargin = piutangPenjualan - hpp;
+  const nettProfit = profitMargin - total;
+  const biayaFranchise = piutangPenjualan * 0.05;
+  const christopher = data.christopher ?? 0;
+  const pusat = nettProfit - biayaFranchise - christopher;
+
+  return {
+    biayaMakanStaff,
+    biayaOperasional,
+    biayaGaji,
+    biayaListrikAir,
+    biayaWifi,
+    biayaSewa,
+    total,
+    hpp,
+    piutangPenjualan,
+    profitMargin,
+    nettProfit,
+    biayaFranchise,
+    christopher,
+    pusat,
+  };
+}
 
 /**
  * Save fixed costs (Gaji, ListrikAir, Wifi, Sewa) for a branch + month.

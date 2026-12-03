@@ -526,6 +526,13 @@
       "when": 1796432000000,
       "tag": "0071_add_auditor_role",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796518400000,
+      "tag": "0072_order_item_modifier_price",
+      "breakpoints": true
     }
   ]
 }

@@ -49,7 +49,7 @@ import {
   type OrderTargetStatus,
 } from "#/lib/order-lifecycle";
 import { shiftEventAllowed } from "#/lib/shift-lifecycle";
-import { resolveNewItemIngredients } from "./ingredient-resolver";
+import { resolveModifierCosts, resolveNewItemIngredients } from "./ingredient-resolver";
 import { ensureInventoryRow } from "./sales-data";
 import {
   DUPLICATE_ORDER_WINDOW_MINUTES,
@@ -1165,6 +1165,15 @@ export async function createOrderCore(user: AppUser, data: CreateOrderInput) {
       }),
     ),
   );
+  // Per-modifier frozen cost for the audit columns. Signed (add-on +, exclusion
+  // -) and per ordered unit, matching `order_item_modifiers` semantics.
+  const modifierCostsPerItem = await Promise.all(
+    data.items.map((item) =>
+      resolveModifierCosts(item.recipeId, item.quantity, item.selectedModifiers ?? [], {
+        includeCost: true,
+      }),
+    ),
+  );
 
   // ─── Stock check + COGS calculation (read-only) ───
   // Net consumption is aggregated per ingredient ACROSS items before being
@@ -1306,11 +1315,14 @@ export async function createOrderCore(user: AppUser, data: CreateOrderInput) {
         .returning();
 
       if (item.selectedModifiers?.length) {
+        const modifierCosts = modifierCostsPerItem[i];
         for (const mod of item.selectedModifiers) {
           await tx.insert(orderItemModifiers).values({
             orderItemId: orderItem.id,
             modifierGroupId: mod.groupId,
             modifierId: mod.modifierId,
+            cogsAtTransaction: modifierCosts.get(mod.modifierId) ?? 0,
+            priceAtTransaction: mod.price ?? 0,
           });
         }
       }

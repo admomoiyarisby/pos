@@ -290,6 +290,174 @@ async function resolveRecipeBOM(
   return ingredientMap;
 }
 
+/**
+ * Current BOM cost of one unit of each recipe, including one level of child
+ * recipes — the same composition `resolveRecipeBOM` uses for a recipe-kind
+ * add-on. Modifiers are deliberately not applied: this prices the add-on menu
+ * itself, not the parent line that carries it.
+ */
+export async function resolveRecipeUnitCosts(
+  recipeIds: readonly string[],
+  opts?: { tx?: DbOrTx },
+): Promise<Map<string, number>> {
+  const ids = [...new Set(recipeIds)];
+  const result = new Map<string, number>();
+  if (ids.length === 0) return result;
+  const conn = opts?.tx ?? db;
+
+  const directRows = await conn
+    .select({
+      recipeId: recipeIngredients.recipeId,
+      quantity: recipeIngredients.quantity,
+      averageCost: ingredients.averageCost,
+    })
+    .from(recipeIngredients)
+    .leftJoin(ingredients, eq(recipeIngredients.ingredientId, ingredients.id))
+    .where(inArray(recipeIngredients.recipeId, ids));
+
+  const childLinks = await conn
+    .select()
+    .from(recipeChildRecipes)
+    .where(inArray(recipeChildRecipes.parentRecipeId, ids));
+
+  const childIds = [...new Set(childLinks.map((link) => link.childRecipeId))];
+  const childRows =
+    childIds.length > 0
+      ? await conn
+          .select({
+            recipeId: recipeIngredients.recipeId,
+            quantity: recipeIngredients.quantity,
+            averageCost: ingredients.averageCost,
+          })
+          .from(recipeIngredients)
+          .leftJoin(ingredients, eq(recipeIngredients.ingredientId, ingredients.id))
+          .where(inArray(recipeIngredients.recipeId, childIds))
+      : [];
+
+  for (const recipeId of ids) {
+    let cost = 0;
+    for (const row of directRows) {
+      if (row.recipeId !== recipeId) continue;
+      cost += (row.averageCost ?? 0) * row.quantity;
+    }
+    for (const link of childLinks) {
+      if (link.parentRecipeId !== recipeId) continue;
+      for (const row of childRows) {
+        if (row.recipeId !== link.childRecipeId) continue;
+        cost += (row.averageCost ?? 0) * row.quantity * link.quantity;
+      }
+    }
+    result.set(recipeId, cost);
+  }
+  return result;
+}
+
+export interface ModifierCostInput {
+  modifierId: string;
+  isExclusion?: boolean;
+}
+
+/**
+ * Per ordered unit rupiah cost of each selected modifier, signed: add-ons add,
+ * exclusions subtract. Mirrors the quantities/scale `resolveNewItemIngredients`
+ * uses (add-ons scale with ordered quantity, exclusions with the BOGO-effective
+ * quantity), so `order_item_modifiers.cogs_at_transaction` splits the line
+ * without drifting from `orders.total_cogs`.
+ */
+export async function resolveModifierCosts(
+  recipeId: string,
+  quantity: number,
+  selectedModifiers: readonly ModifierCostInput[],
+  opts?: { includeCost?: boolean; tx?: DbOrTx },
+): Promise<Map<string, number>> {
+  const includeCost = opts?.includeCost ?? true;
+  const result = new Map<string, number>();
+  if (!includeCost || quantity <= 0 || selectedModifiers.length === 0) return result;
+  const conn = opts?.tx ?? db;
+  const lineCost = new Map<string, number>();
+  const add = (modifierId: string, cost: number) => {
+    lineCost.set(modifierId, (lineCost.get(modifierId) ?? 0) + cost);
+  };
+
+  const addonIds = [
+    ...new Set(selectedModifiers.filter((m) => !m.isExclusion).map((m) => m.modifierId)),
+  ];
+  const exclusionIds = [
+    ...new Set(selectedModifiers.filter((m) => m.isExclusion).map((m) => m.modifierId)),
+  ];
+
+  if (addonIds.length > 0) {
+    const modifierIngredientsRows = await conn
+      .select({
+        modifierId: modifierIngredients.modifierId,
+        quantity: modifierIngredients.quantity,
+        averageCost: ingredients.averageCost,
+      })
+      .from(modifierIngredients)
+      .leftJoin(ingredients, eq(modifierIngredients.ingredientId, ingredients.id))
+      .where(inArray(modifierIngredients.modifierId, addonIds));
+
+    for (const row of modifierIngredientsRows) {
+      add(row.modifierId, (row.averageCost ?? 0) * row.quantity * quantity);
+    }
+
+    const modifierRecipeRows = await conn
+      .select({
+        modifierId: modifierRecipes.modifierId,
+        recipeId: modifierRecipes.recipeId,
+        quantity: modifierRecipes.quantity,
+      })
+      .from(modifierRecipes)
+      .where(inArray(modifierRecipes.modifierId, addonIds));
+
+    if (modifierRecipeRows.length > 0) {
+      const unitCosts = await resolveRecipeUnitCosts(
+        modifierRecipeRows.map((row) => row.recipeId),
+        opts,
+      );
+      for (const row of modifierRecipeRows) {
+        add(row.modifierId, (unitCosts.get(row.recipeId) ?? 0) * row.quantity * quantity);
+      }
+    }
+  }
+
+  if (exclusionIds.length > 0) {
+    const [recipe] = await conn
+      .select({ isBOGO: recipes.isBOGO })
+      .from(recipes)
+      .where(eq(recipes.id, recipeId))
+      .limit(1);
+    const effectiveQuantity = recipe?.isBOGO ? quantity * 2 : quantity;
+
+    const exclusionRows = await conn
+      .select({
+        modifierId: recipeModifierExclusions.modifierId,
+        quantity: recipeModifierExclusions.quantity,
+        averageCost: ingredients.averageCost,
+      })
+      .from(recipeModifierExclusions)
+      .leftJoin(ingredients, eq(recipeModifierExclusions.ingredientId, ingredients.id))
+      .where(
+        and(
+          eq(recipeModifierExclusions.recipeId, recipeId),
+          inArray(recipeModifierExclusions.modifierId, exclusionIds),
+        ),
+      );
+
+    for (const row of exclusionRows) {
+      add(row.modifierId, -(row.averageCost ?? 0) * row.quantity * effectiveQuantity);
+    }
+  }
+
+  for (const modifier of selectedModifiers) {
+    result.set(
+      modifier.modifierId,
+      Math.round((lineCost.get(modifier.modifierId) ?? 0) / quantity),
+    );
+  }
+  return result;
+}
+
 // =============================================================================
 // Function A — For createOrder flow (resolves from client input)
 // =============================================================================
@@ -350,8 +518,10 @@ export async function resolveNewItemIngredients(
         modifierId: recipeModifierExclusions.modifierId,
         ingredientId: recipeModifierExclusions.ingredientId,
         quantity: recipeModifierExclusions.quantity,
+        averageCost: ingredients.averageCost,
       })
       .from(recipeModifierExclusions)
+      .leftJoin(ingredients, eq(recipeModifierExclusions.ingredientId, ingredients.id))
       .where(
         and(
           eq(recipeModifierExclusions.recipeId, recipeId),
@@ -366,9 +536,14 @@ export async function resolveNewItemIngredients(
         quantity: totalQty,
       });
 
-      // Add as negative quantity in ingredient map
+      // Add as negative quantity in ingredient map. Cost follows the quantity:
+      // a partial exclusion ("less rice") must also remove that portion's
+      // rupiah cost, otherwise the line keeps paying for food it never uses.
       const existing = ingredientMap.get(ex.ingredientId) ?? { qty: 0, cost: 0 };
       existing.qty -= totalQty;
+      if (includeCost) {
+        existing.cost -= (ex.averageCost ?? 0) * totalQty;
+      }
       ingredientMap.set(ex.ingredientId, existing);
     }
   }

@@ -1070,3 +1070,93 @@ describe("Finance — payout-based daily P&L (ADR 0028)", () => {
     },
   );
 });
+
+describe("Finance — Pencatatan Manual summary", () => {
+  it.skipIf(!hasTestDatabaseUrl)(
+    "counts active staff meals and all operational expense categories",
+    async () => {
+      const branchId = await seedBranch();
+      const admin = await seedUser("super_admin");
+      const ingredientId = await seedIngredient(branchId);
+      const createdAt = new Date("2026-08-28T03:00:00.000Z");
+
+      await db.insert(schema.wasteEntries).values([
+        {
+          branchId,
+          ingredientId,
+          quantity: 5,
+          category: "Beban Makan",
+          valuation: 5000,
+          submittedBy: admin.id,
+          status: "Active",
+          createdAt,
+        },
+        {
+          branchId,
+          ingredientId,
+          quantity: 9,
+          category: "Beban Makan",
+          valuation: 9000,
+          submittedBy: admin.id,
+          status: "Cancelled",
+          createdAt,
+          cancelledAt: createdAt,
+          cancelledBy: admin.id,
+          cancelReason: "test",
+        },
+      ]);
+
+      await db.insert(schema.operationalExpenses).values([
+        {
+          branchId,
+          category: "Biaya Operasional",
+          amount: 20000,
+          date: "2026-08-28",
+          submittedBy: admin.id,
+        },
+        {
+          branchId,
+          category: "Operasional",
+          amount: 3000,
+          date: "2026-08-28",
+          submittedBy: admin.id,
+        },
+        {
+          branchId,
+          category: "Perbaikan",
+          amount: 7000,
+          date: "2026-08-28",
+          submittedBy: admin.id,
+        },
+        {
+          branchId,
+          category: "Gaji",
+          amount: 50000,
+          date: "2026-08-28",
+          submittedBy: admin.id,
+        },
+        {
+          branchId,
+          category: "Sewa",
+          amount: 40000,
+          date: "2026-08-28",
+          submittedBy: admin.id,
+        },
+      ]);
+
+      const summary = await financeApi.getPencatatanManualSummaryCore(admin, {
+        branchId,
+        dateFrom: "2026-08-28",
+        dateTo: "2026-08-29",
+      });
+
+      // Cancelled staff meal is reversed, so only the active Rp5.000 counts.
+      expect(summary.biayaMakanStaff).toBe(5000);
+      // Waste's "Biaya Operasional" + manual "Operasional" + legacy "Perbaikan".
+      expect(summary.biayaOperasional).toBe(30000);
+      expect(summary.biayaGaji).toBe(50000);
+      expect(summary.biayaSewa).toBe(40000);
+      expect(summary.total).toBe(125000);
+    },
+  );
+});
