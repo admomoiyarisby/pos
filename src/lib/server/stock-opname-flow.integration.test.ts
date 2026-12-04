@@ -1431,7 +1431,7 @@ describe("Stock opname — trigger item list scope (why 'trigger SO cuma 35 item
   );
 
   it.skipIf(!hasTestDatabaseUrl)(
-    "Nasi is count-only: realize converts the counted portions to raw ingredients and never moves a Nasi balance",
+    "virtual Nasi mode (is_nasi=true): realize converts counted portions to raw ingredients and never moves a Nasi balance",
     async () => {
       const branch = await seedBranch(uniq("SO-NASI"), "Central");
       const nasi = await seedIngredient(uniq("SO-NASI-ING"), {

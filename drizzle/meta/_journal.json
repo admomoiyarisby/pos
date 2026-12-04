@@ -540,6 +540,13 @@
       "when": 1796518400001,
       "tag": "0073_nasi_virtual_balance",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796518400002,
+      "tag": "0074_nasi_restore_real_stock",
+      "breakpoints": true
     }
   ]
 }

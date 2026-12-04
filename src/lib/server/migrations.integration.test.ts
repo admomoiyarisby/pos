@@ -237,6 +237,79 @@ describe.skipIf(!testDatabaseUrl)("0073 Nasi virtual migration", () => {
   });
 });
 
+describe.skipIf(!testDatabaseUrl)("0074 Nasi restore migration", () => {
+  it("restores the pre-0073 balance, clears is_nasi, and writes a paired ADJ row", async () => {
+    const client = new Client({ connectionString: testDatabaseUrl });
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+
+      const branchId = crypto.randomUUID();
+      const ingredientId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO branches (id, code, name, location, type)
+         VALUES ($1, $2, 'Nasi Restore Test', 'Test', 'Central'::branch_type)`,
+        [branchId, `NASI-RESTORE-${branchId.slice(0, 8)}`],
+      );
+      await client.query(
+        `INSERT INTO ingredients
+           (id, code, name, category, sku_type, purchase_unit, stock_unit,
+            conversion_factor, average_cost, is_nasi)
+         VALUES ($1, $2, 'Nasi Putih', 'Fresh'::ingredient_category,
+                 'FG'::sku_type, 'porsi', 'porsi', 1, 0, true)`,
+        [ingredientId, `ING-NASI-${ingredientId.slice(0, 8)}`],
+      );
+      await client.query(
+        `INSERT INTO inventory (branch_id, ingredient_id, quantity)
+         VALUES ($1, $2, 0)`,
+        [branchId, ingredientId],
+      );
+      await client.query(
+        `INSERT INTO stock_ledger
+           (branch_id, ingredient_id, type, quantity, balance, reference, notes)
+         VALUES ($1, $2, 'OUT'::stock_ledger_type, 11126, 0,
+                 'ADJ-NASI-VIRTUAL-TEST', 'legacy virtual cleanup')`,
+        [branchId, ingredientId],
+      );
+
+      const sql = readFileSync("drizzle/0074_nasi_restore_real_stock.sql", "utf8");
+      await client.query(sql);
+
+      const ingredient = await client.query<{ is_nasi: boolean }>(
+        `SELECT is_nasi FROM ingredients WHERE id = $1`,
+        [ingredientId],
+      );
+      expect(ingredient.rows[0]?.is_nasi).toBe(false);
+
+      const inventoryRow = await client.query<{ quantity: number }>(
+        `SELECT quantity FROM inventory WHERE branch_id = $1 AND ingredient_id = $2`,
+        [branchId, ingredientId],
+      );
+      expect(Number(inventoryRow.rows[0]?.quantity)).toBe(11126);
+
+      const restore = await client.query<{
+        type: string;
+        quantity: number;
+        balance: number;
+        notes: string;
+      }>(
+        `SELECT type, quantity, balance, notes
+         FROM stock_ledger
+         WHERE ingredient_id = $1
+           AND reference LIKE 'ADJ-NASI-RESTORE-%'`,
+        [ingredientId],
+      );
+      expect(restore.rows).toHaveLength(1);
+      expect(restore.rows[0]).toMatchObject({ type: "IN", balance: 11126 });
+      expect(Number(restore.rows[0]?.quantity)).toBe(11126);
+      expect(restore.rows[0]?.notes).toContain("virtual-model rollback");
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+    }
+  });
+});
+
 describe.skipIf(!testDatabaseUrl)("migration drift detection", () => {
   let drift: typeof import("./migration-drift");
 
