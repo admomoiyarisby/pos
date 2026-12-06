@@ -38,6 +38,16 @@ export function calculateCartCount(cart: CartItem[]): number {
   }, 0);
 }
 
+/**
+ * Human-facing order reference: the first 8 characters of the order UUID,
+ * upper-cased. Shared by every screen that labels an order by its id so the POS
+ * history, reprint/cancel dialogs, and cancel requests show the same code.
+ * Shorter prefixes collide too easily; longer ones stop being scannable.
+ */
+export function shortOrderId(id: string): string {
+  return id.slice(0, 8).toUpperCase();
+}
+
 // ── Voucher application ──
 
 /**

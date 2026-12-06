@@ -5,6 +5,7 @@ import RoleGuard from "#/components/RoleGuard";
 import { usePageTitle } from "#/hooks/usePageTitle";
 import { useTableUrlState } from "#/hooks/useTableUrlState";
 import { lookupLabel } from "#/lib/label-lookup";
+import { shortOrderId } from "#/lib/pos-utils";
 import { Badge } from "#/components/ui/badge";
 import Modal from "#/components/ui/Modal";
 import {
@@ -256,7 +257,7 @@ function CancelRequestsPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="font-mono text-sm font-semibold tracking-tight">
-                        #{r.orderId.slice(0, 8).toUpperCase()}
+                        #{shortOrderId(r.orderId)}
                       </div>
                       <div className="text-xs text-muted-foreground mt-0.5 tabular-nums">
                         {formatDateTime(r.createdAt)} · {r.requestedByName ?? "-"}
@@ -336,9 +337,7 @@ function CancelRequestsPage() {
                       <td className="px-4 py-3 text-muted-foreground whitespace-nowrap tabular-nums">
                         {formatDateTime(r.createdAt)}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs">
-                        #{r.orderId.slice(0, 8).toUpperCase()}
-                      </td>
+                      <td className="px-4 py-3 font-mono text-xs">#{shortOrderId(r.orderId)}</td>
                       <td className="px-4 py-3">
                         <Badge variant="outline">
                           {lookupLabel(reasonLabels, r.reason) ?? r.reason}
@@ -407,7 +406,7 @@ function CancelRequestsPage() {
         {deleteTarget && (
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Permintaan pembatalan untuk order #{deleteTarget.orderId.slice(0, 8).toUpperCase()} (
+              Permintaan pembatalan untuk order #{shortOrderId(deleteTarget.orderId)} (
               {deleteTarget.status}) akan disembunyikan dari riwayat (soft delete).
             </p>
             <div className="flex justify-end gap-2">

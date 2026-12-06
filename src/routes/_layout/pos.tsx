@@ -51,7 +51,12 @@ import { toast } from "sonner";
 
 import type { CartModifier, CartItem, MenuItem, Voucher, OrderResult } from "#/lib/pos-types";
 import { printReceipt, printBill, printChecker } from "#/lib/pos-print";
-import { activeRequestsPollMs, getStockQuantity, resolveAppliedVoucher } from "#/lib/pos-utils";
+import {
+  activeRequestsPollMs,
+  getStockQuantity,
+  resolveAppliedVoucher,
+  shortOrderId,
+} from "#/lib/pos-utils";
 import type { ActiveRequestRow } from "#/lib/pos-utils";
 
 import MenuGrid from "#/components/pos/MenuGrid";
@@ -1702,7 +1707,7 @@ function PosPage() {
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                   <span className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded font-medium">
-                                    #{(o.id || "").slice(0, 6).toUpperCase()}
+                                    #{shortOrderId(o.id || "")}
                                   </span>
                                   <span className="text-xs text-muted-foreground">
                                     {new Date(o.createdAt).toLocaleTimeString("id-ID", {

@@ -10,6 +10,7 @@ import {
   getStockQuantity,
   modifierDisplayName,
   resolveAppliedVoucher,
+  shortOrderId,
 } from "#/lib/pos-utils";
 import type { ActiveRequestRow, AppliedModifier } from "#/lib/pos-utils";
 import type { CartItem, MenuItem, Voucher } from "#/lib/pos-types";
@@ -258,5 +259,20 @@ describe("activeRequestsPollMs", () => {
 
   it("cuts idle traffic hard — the 5s poll was 51.8% of all server calls", () => {
     expect(IDLE_REQUESTS_POLL_MS / ACTIVE_REQUESTS_POLL_MS).toBe(12);
+  });
+});
+
+describe("shortOrderId", () => {
+  it("uses eight characters so screens do not disagree about the order code", () => {
+    expect(shortOrderId("1e32e28a-8f4c-4a5d-9c3b-2f6a1d0e7b91")).toBe("1E32E28A");
+  });
+
+  it("upper-cases the prefix for display", () => {
+    expect(shortOrderId("abcdef12-0000-0000-0000-000000000000")).toBe("ABCDEF12");
+  });
+
+  it("returns short ids unchanged apart from case", () => {
+    expect(shortOrderId("abc")).toBe("ABC");
+    expect(shortOrderId("")).toBe("");
   });
 });

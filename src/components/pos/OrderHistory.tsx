@@ -10,6 +10,7 @@ import HistoryDateFilter from "#/components/pos/HistoryDateFilter";
 import HistoryPagination from "#/components/pos/HistoryPagination";
 import { ORDER_CHANNEL_OPTIONS, channelLabel } from "#/lib/order-channels";
 import { deriveOrderActionState } from "#/lib/order-action-state";
+import { shortOrderId } from "#/lib/pos-utils";
 import type { ORDER_CHANNEL_VALUES } from "#/db/schema";
 
 type OrderChannel = (typeof ORDER_CHANNEL_VALUES)[number];
@@ -137,7 +138,7 @@ export default function OrderHistory({
                 >
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
                     <span className="font-mono text-[10px] bg-muted px-1 rounded shrink-0">
-                      #{(o.id || "").slice(0, 6).toUpperCase()}
+                      #{shortOrderId(o.id || "")}
                     </span>
                     <span className="truncate text-muted-foreground">
                       {new Date(o.createdAt).toLocaleTimeString("id-ID", {

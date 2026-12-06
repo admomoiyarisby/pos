@@ -40,7 +40,7 @@ import {
   toggleSalesOrderVerified,
 } from "#/lib/server/sales-data";
 import { formatRp, toDateInputValue } from "#/lib/utils";
-import { appliedModifierLines } from "#/lib/pos-utils";
+import { appliedModifierLines, shortOrderId } from "#/lib/pos-utils";
 
 export const Route = createFileRoute("/_layout/data-penjualan")({
   component: DataPenjualanPage,
@@ -709,7 +709,7 @@ function OrderRow({
                   {formatRp(order.netSales)}
                 </p>
                 <p className="text-muted-foreground/70">
-                  ID: {order.id.slice(0, 8)} · Dibuat:{" "}
+                  ID: {shortOrderId(order.id)} · Dibuat:{" "}
                   {order.createdAt
                     ? new Date(order.createdAt).toLocaleString("id-ID", {
                         timeZone: "Asia/Jakarta",
@@ -935,7 +935,7 @@ function MobileOrderCard({
               {formatRp(order.netSales)}
             </p>
             <p className="text-muted-foreground/70">
-              ID: {order.id.slice(0, 8)} · Dibuat:{" "}
+              ID: {shortOrderId(order.id)} · Dibuat:{" "}
               {order.createdAt
                 ? new Date(order.createdAt).toLocaleString("id-ID", {
                     timeZone: "Asia/Jakarta",

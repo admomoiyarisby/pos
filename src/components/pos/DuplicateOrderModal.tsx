@@ -6,6 +6,7 @@ import { AlertTriangle, Clock3 } from "lucide-react";
 import Modal from "#/components/ui/Modal";
 import { channelLabel } from "#/lib/order-channels";
 import type { DuplicateOrderMatch } from "#/lib/duplicate-order";
+import { shortOrderId } from "#/lib/pos-utils";
 
 interface DuplicateOrderModalProps {
   open: boolean;
@@ -74,7 +75,7 @@ export default function DuplicateOrderModal({
               <div key={match.order.id} className="rounded-md border bg-card p-3 text-sm space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-semibold bg-muted px-1.5 py-0.5 rounded">
-                    #{match.order.id.slice(0, 6).toUpperCase()}
+                    #{shortOrderId(match.order.id)}
                   </span>
                   <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                     <Clock3 className="h-3 w-3" />
