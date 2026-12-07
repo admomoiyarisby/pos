@@ -621,7 +621,11 @@ function StockOpnameDetailPage() {
                 variant={detail.summary[0]?.applied ? "success" : "outline"}
                 className="rounded-full px-2.5 py-0.5 text-[11px]"
               >
-                {detail.realizedAt ? "Sudah diterapkan ke stok" : "Belum diterapkan ke stok"}
+                {detail.realizedAt
+                  ? "Sudah diterapkan ke stok"
+                  : soIs25th
+                    ? "Belum diterapkan ke stok"
+                    : "Hanya catatan — stok tetap"}
               </Badge>
             </div>
             <div className="mt-3 space-y-1.5">
@@ -658,7 +662,7 @@ function StockOpnameDetailPage() {
                 ? "Perubahan di atas sudah masuk ke stok dan Kartu Stok."
                 : soIs25th
                   ? "Item yang tidak dihitung tidak muncul di sini — stoknya tetap. Perubahan masuk ke stok saat Realize."
-                  : "Opname di luar tanggal 25 hanya catatan — perubahan ini tidak akan masuk ke stok."}
+                  : "Opname di luar tanggal 25 hanya catatan — selisih di atas tidak masuk ke stok. Item yang tidak dihitung tidak muncul di sini."}
             </p>
           </div>
         )}

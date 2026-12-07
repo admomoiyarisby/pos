@@ -305,6 +305,13 @@ describe("Stock opname — full lifecycle via the real server-function cores", (
         await db.select().from(schema.stockLedger).where(eq(schema.stockLedger.reference, so.id)),
       ).toHaveLength(0);
 
+      // Approved-but-unrealized still shows the change preview; it must not
+      // disappear at approval just because no ledger row exists yet.
+      const approvedDetail = await inv.getStockOpnameDetailCore(am, { id: so.id });
+      expect(approvedDetail?.summary).toEqual([
+        expect.objectContaining({ oldQuantity: 10, newQuantity: 8, delta: -2, applied: false }),
+      ]);
+
       // 6. Realize — the SO is dated the 25th, so it applies (no wall-clock
       // pinning: the guard reads the opname's own date, ADR 0021).
       const realized = await inv.realizeStockOpnameCore(superAdmin, { soId: so.id });
@@ -506,7 +513,28 @@ describe("Stock opname — state guards", () => {
         soId: noteSo.id,
         items: [{ itemId: noteItem.id, physicalStock: 4 }],
       });
+      // Note-only SOs still show the plus/minus summary — the counter needs
+      // it — measured against the trigger snapshot and never as a live change.
+      let noteDetail = await inv.getStockOpnameDetailCore(am, { id: noteSo.id });
+      expect(noteDetail?.summary).toEqual([
+        expect.objectContaining({
+          ingredientName: expect.any(String),
+          oldQuantity: 10,
+          newQuantity: 4,
+          delta: -6,
+          applied: false,
+        }),
+      ]);
+
       await inv.approveStockOpnameCore(am, { soId: noteSo.id });
+
+      // Approval is review-only and writes no ledger row; the summary must
+      // not vanish at that point (it used to, because it keyed on status).
+      noteDetail = await inv.getStockOpnameDetailCore(am, { id: noteSo.id });
+      expect(noteDetail?.summary).toHaveLength(1);
+      expect(noteDetail?.summary[0]).toEqual(
+        expect.objectContaining({ oldQuantity: 10, newQuantity: 4, delta: -6, applied: false }),
+      );
 
       await expect(inv.realizeStockOpnameCore(superAdmin, { soId: noteSo.id })).rejects.toThrow(
         "hanya catatan",

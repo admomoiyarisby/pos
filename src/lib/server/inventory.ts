@@ -843,7 +843,7 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
   // ("snapshot variance applied to the live balance"), so they must read the
   // same quantity — the snapshot alone goes stale as soon as stock moves.
   const currentByIngredient = new Map<string, number>();
-  if (!isBlind && so.status !== "Approved" && so.status !== "Realized") {
+  if (!isBlind && !so.realizedAt) {
     const countedIds = lines.filter((i) => i.countedAt !== null).map((i) => i.ingredientId);
     if (countedIds.length > 0) {
       const currentInv = await db
@@ -892,11 +892,18 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
   // this SO wrote (reference `SO:<soId>` — approve writes none, ADR 0021).
   // Blind roles get neither — old/new quantities would leak system stock.
   //
+  // The split keys on `realizedAt`, not status: approval is review-only and
+  // writes no ledger row, so an Approved-but-unrealized SO still has to show
+  // the preview (it used to lose the whole block at approval).
+  //
   // Nasi is a count-only item: realize never changes its own balance, so it
   // must never appear in this balance summary (the conversion card explains
-  // the raw-ingredient deduction instead). A non-25th SO is a note and will
-  // never apply, so it has no change preview at all — showing one was the
-  // source of the misleading "7.096 → 0" on note-only opnames.
+  // the raw-ingredient deduction instead).
+  //
+  // A non-25th SO is a note and will never apply. It still gets a summary —
+  // the counter needs the plus/minus list — but measured against the trigger
+  // snapshot (system → physical) and labelled as a note, never promising a
+  // new live balance that realize will not write.
   type SummaryRow = {
     ingredientName: string;
     oldQuantity: number;
@@ -907,8 +914,8 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
   const soIsMonthly = Number.parseInt(so.date.slice(8, 10), 10) === 25;
   const nasiIngredientIds = new Set(items.filter((i) => i.isNasi).map((i) => i.ingredientId));
   let summary: SummaryRow[] = [];
-  if (!isBlind && soIsMonthly) {
-    if (so.status === "Approved" || so.status === "Realized") {
+  if (!isBlind) {
+    if (so.realizedAt) {
       const ledgerRows = await db
         .select({
           ingredientId: stockLedger.ingredientId,
@@ -939,15 +946,21 @@ export async function getStockOpnameDetailCore(user: AppUser, data: { id: string
           };
         });
     } else {
-      // Preview = what realize will apply: the count's variance added to the
-      // live balance (clamped at 0), not the absolute counted value. Showing
-      // snapshot → physical here would promise a "new quantity" that realize
-      // deliberately does not set once stock has moved.
+      // 25th: preview what realize will apply — the count's variance added to
+      // the live balance (clamped at 0), not the absolute counted value.
+      // Showing snapshot → physical here would promise a "new quantity" that
+      // realize deliberately does not set once stock has moved.
+      //
+      // Note-only: show the count against its snapshot. Nothing will be
+      // applied, so the honest comparison is what was counted vs what the
+      // system believed then.
       summary = lines
         .filter((i) => !i.isNasi && i.countedAt !== null && i.variance !== 0)
         .map((i) => {
-          const oldQuantity = currentByIngredient.get(i.ingredientId) ?? i.systemStock;
-          const newQuantity = Math.max(0, oldQuantity + i.variance);
+          const oldQuantity = soIsMonthly
+            ? (currentByIngredient.get(i.ingredientId) ?? i.systemStock)
+            : i.systemStock;
+          const newQuantity = soIsMonthly ? Math.max(0, oldQuantity + i.variance) : i.physicalStock;
           return {
             ingredientName: i.ingredientName ?? i.ingredientId,
             oldQuantity,
