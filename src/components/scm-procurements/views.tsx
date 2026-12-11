@@ -14,6 +14,11 @@ import {
   SelectValue,
 } from "#/components/ui/select";
 import { ScmItemTable, type ScmItemRow } from "./ScmItemTable";
+import {
+  missingRejectionReasonCount,
+  receiveQuantitiesOf,
+  receivedQuantityForItem,
+} from "./receive-quantities";
 import { QuantityInput } from "#/components/QuantityInput";
 import { AuditLogCard } from "./AuditLogCard";
 import {
@@ -105,8 +110,10 @@ function rowsToItems(items: ScmItemRow[]): ScmItemRow[] {
     // BA's receivedQuantity: default to the picked quantity. The input
     // shows pickedQuantity as the visual default (controlled), but the
     // state is null until typed. Defaulting ensures accepting-as-is works
-    // without the user having to type each row.
-    receivedQuantity: it.receivedQuantity ?? it.pickedQuantity ?? null,
+    // without the user having to type each row. A persisted rejection is
+    // derived back into received so it can never be hidden (see
+    // receivedQuantityForItem).
+    receivedQuantity: receivedQuantityForItem(it),
   }));
 }
 
@@ -988,7 +995,9 @@ export function DeliveredBaForm({ procurement, items }: StateViewProps) {
           // Coalesce null → undefined: untouched fields are omitted, and the
           // server keeps the existing values. Zod's .optional() rejects null.
           receivedQuantity: it.receivedQuantity ?? undefined,
-          rejectedQuantity: it.rejectedQuantity ?? undefined,
+          // Derive from received so the saved pair matches the row the BA
+          // saw, instead of replaying a stale persisted rejection.
+          rejectedQuantity: receiveQuantitiesOf(it).rejected,
           reason: it.reason ?? undefined,
           rejectionDisposition: it.rejectionDisposition ?? undefined,
         },
@@ -1003,9 +1012,7 @@ export function DeliveredBaForm({ procurement, items }: StateViewProps) {
   // Jambangan-incident guard: a rejected line without a reason is almost
   // certainly an accident (cleared input), not a decision. Block the save
   // here already so it never reaches finish-receive.
-  const missingReasonCount = editableItems.filter(
-    (it) => (it.rejectedQuantity ?? 0) > 0 && !(it.reason ?? "").trim(),
-  ).length;
+  const missingReasonCount = missingRejectionReasonCount(editableItems);
 
   return (
     <div className="space-y-4">
@@ -1101,16 +1108,18 @@ export function ReviewingSjBaInteractive({ procurement, items }: StateViewProps)
       procurementId: procurement.id,
       event: "finish-receive",
       payload: {
-        items: editableItems.map((it) => ({
-          id: it.id,
-          receivedQuantity: it.receivedQuantity ?? 0,
-          rejectedQuantity: it.rejectedQuantity ?? 0,
-          reason: it.reason ?? undefined,
-          rejectionDisposition:
-            (it.rejectedQuantity ?? 0) > 0
-              ? (it.rejectionDisposition ?? "Return to Source")
-              : undefined,
-        })),
+        items: editableItems.map((it) => {
+          // Mirrors the "Ditolak (auto)" cell; see receiveQuantitiesOf.
+          const rejected = receiveQuantitiesOf(it).rejected;
+          return {
+            id: it.id,
+            receivedQuantity: it.receivedQuantity ?? 0,
+            rejectedQuantity: rejected,
+            reason: it.reason ?? undefined,
+            rejectionDisposition:
+              rejected > 0 ? (it.rejectionDisposition ?? "Return to Source") : undefined,
+          };
+        }),
       },
     });
   };
@@ -1119,12 +1128,10 @@ export function ReviewingSjBaInteractive({ procurement, items }: StateViewProps)
   // Diterima inputs (Number("") === 0) and unknowingly submitted a 100%
   // rejection. Rejected lines must state a reason, and rejecting EVERY
   // line requires an explicit confirmation click.
-  const missingReasonCount = editableItems.filter(
-    (it) => (it.rejectedQuantity ?? 0) > 0 && !(it.reason ?? "").trim(),
-  ).length;
+  const missingReasonCount = missingRejectionReasonCount(editableItems);
   const allRejected =
     editableItems.length > 0 &&
-    editableItems.every((it) => (it.rejectedQuantity ?? 0) >= (it.pickedQuantity ?? 0));
+    editableItems.every((it) => receiveQuantitiesOf(it).rejected >= (it.pickedQuantity ?? 0));
 
   const tryFinishReceive = () => {
     if (allRejected) {
@@ -1148,6 +1155,15 @@ export function ReviewingSjBaInteractive({ procurement, items }: StateViewProps)
           onItemChange={handleItemChange}
           disabled={transitionM.isPending}
         />
+        {/* Same hint the Delivered step shows. Without it the disabled
+            "Selesai Review" is inexplicable on a phone (the title tooltip
+            never renders on touch). */}
+        {missingReasonCount > 0 && (
+          <p className="mt-2 text-sm text-destructive">
+            {missingReasonCount} barang ditolak belum diberi alasan — isi kolom Alasan pada baris
+            yang ditandai sebelum menyelesaikan review.
+          </p>
+        )}
       </div>
 
       <SectionDivider />

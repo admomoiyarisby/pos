@@ -3,7 +3,8 @@ import { Input } from "#/components/ui/input";
 import { lookupLabel } from "#/lib/label-lookup";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
-import { formatQuantity } from "#/lib/utils";
+import { cn, formatQuantity } from "#/lib/utils";
+import { receiveQuantitiesOf } from "./receive-quantities";
 
 /** What happens to a rejected line's stock (issue #93 follow-up). */
 export type RejectionDisposition = "Return to Source" | "Scrap" | "Quarantine";
@@ -324,11 +325,16 @@ export function ScmItemTable({
       <>
         <div className="md:hidden space-y-2.5">
           {items.map((it) => {
-            const picked = it.pickedQuantity ?? 0;
-            const received = it.receivedQuantity ?? picked;
-            const rejected = picked - received;
+            const { picked, received, rejected } = receiveQuantitiesOf(it);
+            const reasonMissing = rejected > 0 && !(it.reason ?? "").trim();
             return (
-              <div key={it.id} className="rounded-xl border bg-card p-3.5 shadow-xs">
+              <div
+                key={it.id}
+                className={cn(
+                  "rounded-xl border bg-card p-3.5 shadow-xs",
+                  reasonMissing && "border-destructive/50",
+                )}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="font-medium text-sm truncate">{it.ingredientName}</div>
                   <div className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-mono">
@@ -370,12 +376,23 @@ export function ScmItemTable({
                   </div>
                   <Input
                     type="text"
-                    placeholder="Alasan penolakan (opsional)"
+                    placeholder="Alasan penolakan (wajib jika ada barang ditolak)"
                     value={it.reason ?? ""}
                     disabled={disabled}
+                    aria-invalid={reasonMissing || undefined}
                     onChange={(e) => onItemChange?.(it.id, { reason: e.target.value })}
-                    className="h-11 mt-1"
+                    className={cn(
+                      "h-11 mt-1",
+                      reasonMissing &&
+                        "border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20",
+                    )}
                   />
+                  {reasonMissing && (
+                    <p className="mt-1 text-xs text-destructive">
+                      Wajib diisi — {formatQuantity(rejected)}
+                      {it.stockUnit ? ` ${it.stockUnit}` : ""} ditolak.
+                    </p>
+                  )}
                 </div>
                 {rejected > 0 && (
                   <div className="mt-2">
@@ -419,9 +436,8 @@ export function ScmItemTable({
             </thead>
             <tbody>
               {items.map((it) => {
-                const picked = it.pickedQuantity ?? 0;
-                const received = it.receivedQuantity ?? picked;
-                const rejected = picked - received;
+                const { picked, received, rejected } = receiveQuantitiesOf(it);
+                const reasonMissing = rejected > 0 && !(it.reason ?? "").trim();
                 return (
                   <tr key={it.id} className="border-b">
                     <td className="px-3 py-2">
@@ -457,12 +473,22 @@ export function ScmItemTable({
                     <td className="px-3 py-2">
                       <Input
                         type="text"
-                        placeholder="(opsional)"
+                        placeholder={reasonMissing ? "Wajib diisi" : "(opsional)"}
                         value={it.reason ?? ""}
                         disabled={disabled}
+                        aria-invalid={reasonMissing || undefined}
                         onChange={(e) => onItemChange?.(it.id, { reason: e.target.value })}
-                        className="h-8 w-full"
+                        className={cn(
+                          "h-8 w-full",
+                          reasonMissing &&
+                            "border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20",
+                        )}
                       />
+                      {reasonMissing && (
+                        <p className="mt-1 text-[11px] text-destructive">
+                          Barang ditolak perlu alasan.
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       {rejected > 0 ? (
