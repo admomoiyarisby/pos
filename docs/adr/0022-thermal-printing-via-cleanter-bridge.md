@@ -62,7 +62,9 @@ localhost-only HTTP bridge, and keep the browser print dialog as the fallback.**
    does **not** fall back: the browser dialog cannot print either, and opening
    it would invite the cashier to press print again. Instead the toast shows
    Cleanter's own `fix` sentence, which is written for the person at the
-   counter.
+   counter. A **timeout** is not "never connected" either: the job may still
+   be on the tablet, so the app reports it and leaves the browser dialog shut
+   rather than printing a second receipt.
 4. `printSuratJalan` stays on the A4 browser path — it is a delivery document
    printed on office paper, not a roll.
 
@@ -86,9 +88,23 @@ behaviour.
   service, no tablet app integration work per document, and no Wi-Fi.
 - The two layouts per document (blocks and HTML) are now maintained in
   parallel, in the same file. That is the cost of keeping the desktop fallback.
-- HTTPS works: Cleanter 1.1.0+ answers Chrome's Private Network Access
-  preflight, so the production `https://` POS can call `localhost` as-is. On an
-  older Cleanter the request fails and the app silently takes the browser path.
+- HTTPS works, but only after the cashier grants **Local Network Access**.
+  Chrome 142+ (enforced from 150; the enterprise opt-out was removed in 156)
+  treats a public `https://` page calling `http://localhost` as a
+  public→loopback request. Cleanter 1.1.0+ answering the old Private Network
+  Access preflight is necessary but no longer sufficient: the browser also
+  requires the `loopback-network` permission, shown on Android as **Apps on
+  device** ("… wants to access other apps and services on this device"). The
+  first request must come from a tap; a page-load request is refused without
+  asking, and a denial is sticky per origin. On unmanaged tablets each tablet
+  grants it once; on managed fleets, allow the POS origin with
+  `LoopbackNetworkAllowedForUrls`.
+- The app treats that permission as a first-class print failure, not as "no
+  bridge". `printViaBridge` returns `permission` and `timeout` separately from
+  `unavailable`, and neither opens the browser dialog. `runPrintJob` explains
+  Chrome's prompt while it is open and, when the permission is denied, tells
+  the cashier where to reset it. Only a refused connection (desktop, no
+  Cleanter) takes the browser path.
 - iPadOS is not covered. It has no Bluetooth Classic API for the browser and no
   equivalent bridge app; if a client shows up with an iPad, it needs a
   networked printer or a different transport.

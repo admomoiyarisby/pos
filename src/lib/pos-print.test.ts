@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { checkBridgeHealth } from "#/lib/print-bridge";
 import { printBill, printChecker, printReceipt, printSCMInvoice } from "#/lib/pos-print";
 import type { CartItem, OrderResult } from "#/lib/pos-types";
 
@@ -88,6 +89,26 @@ function bridgeResponse(status: number, body: string): Response {
 
 const printedBody = JSON.stringify({ status: "printed", jobId: "job-1" });
 
+/**
+ * jsdom has no Permissions API. Each test that cares about Chrome's Local
+ * Network Access gate installs the state it wants and this restores whatever
+ * jsdom had afterwards.
+ */
+let restorePermission: (() => void) | null = null;
+
+function stubLoopbackPermission(state: PermissionState): void {
+  const original = Object.getOwnPropertyDescriptor(navigator, "permissions");
+  Object.defineProperty(navigator, "permissions", {
+    configurable: true,
+    value: { query: vi.fn().mockResolvedValue({ state }) },
+  });
+  restorePermission = function () {
+    if (original) Object.defineProperty(navigator, "permissions", original);
+    else Reflect.deleteProperty(navigator, "permissions");
+    restorePermission = null;
+  };
+}
+
 /** What Cleanter was handed, parsed. */
 function postedRequest(): z.infer<typeof printRequestSchema> {
   const call = fetchMock.mock.calls[0];
@@ -134,6 +155,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  restorePermission?.();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -455,6 +477,74 @@ describe("fallback behaviour", () => {
     await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
 
     expect(window.open).not.toHaveBeenCalled();
+  });
+});
+
+describe("local network access permission", () => {
+  it("asks Chrome to treat the bridge as a loopback target", async () => {
+    await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
+
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ targetAddressSpace: "loopback" });
+  });
+
+  it("does not print or fall back when the permission is denied", async () => {
+    stubLoopbackPermission("denied");
+    let error = vi.spyOn(toast, "error");
+
+    await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
+
+    // No point reaching the bridge: Chrome refuses before the request leaves.
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The browser dialog cannot reach a Bluetooth printer, so it must not open.
+    expect(window.open).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith("Izin akses printer belum diberikan", expect.anything());
+  });
+
+  it("treats an unanswered prompt as a permission problem, not a missing bridge", async () => {
+    stubLoopbackPermission("prompt");
+    fetchMock.mockRejectedValue(new DOMException("timed out", "TimeoutError"));
+    let error = vi.spyOn(toast, "error");
+
+    await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
+
+    expect(window.open).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith("Izin akses printer belum diberikan", expect.anything());
+  });
+
+  it("still uses the browser on a desktop where the bridge is absent", async () => {
+    stubLoopbackPermission("granted");
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+
+    await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
+
+    expect(window.open).toHaveBeenCalledWith("", "_blank");
+  });
+});
+
+describe("bridge health", () => {
+  it("reports a reachable bridge and its printer", async () => {
+    stubLoopbackPermission("granted");
+    fetchMock.mockResolvedValue(
+      bridgeResponse(200, JSON.stringify({ status: "ok", printer: { connected: true } })),
+    );
+
+    await expect(checkBridgeHealth()).resolves.toEqual({
+      reachable: true,
+      printerReady: true,
+      permission: "granted",
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:9100/health");
+  });
+
+  it("does not reach out when the permission is denied", async () => {
+    stubLoopbackPermission("denied");
+
+    await expect(checkBridgeHealth()).resolves.toEqual({
+      reachable: false,
+      printerReady: false,
+      permission: "denied",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

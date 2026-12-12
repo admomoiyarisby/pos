@@ -5,7 +5,7 @@
 import { toast } from "sonner";
 
 import { channelLabel } from "./order-channels";
-import { printViaBridge } from "./print-bridge";
+import { BRIDGE_PERMISSION_TIMEOUT_MS, loopbackPermission, printViaBridge } from "./print-bridge";
 import type { BridgeAlign, BridgeBlock, BridgePrintRequest, BridgeTextSize } from "./print-bridge";
 import type { CartItem, OrderResult } from "./pos-types";
 
@@ -340,6 +340,39 @@ function reportPrintFailure(message: string): void {
 }
 
 /**
+ * Chrome's permission bubble is easy to miss on a tablet, and while it is
+ * open the print request just hangs. Name the prompt after a short delay, so
+ * a desktop with no bridge (which fails in milliseconds) never sees this.
+ */
+function explainPermissionPrompt(): () => void {
+  let settled = false;
+  const timer = setTimeout(async function () {
+    if (settled || (await loopbackPermission()) !== "prompt") return;
+    toast.info("Izinkan akses printer", {
+      description:
+        'Chrome akan bertanya apakah situs ini boleh "mengakses aplikasi & layanan di perangkat ini". Pilih Izinkan.',
+    });
+  }, 1_500);
+  return function () {
+    settled = true;
+    clearTimeout(timer);
+  };
+}
+
+/**
+ * A denied Local Network Access permission is sticky: the bridge is running,
+ * but Chrome refuses every request until the cashier resets the site setting.
+ * The browser dialog cannot reach a Bluetooth thermal printer either, so
+ * retrying or falling back only hides the real fix.
+ */
+function reportPermissionDenied(): void {
+  toast.error("Izin akses printer belum diberikan", {
+    description:
+      'Di Chrome: ⋮ → Setelan situs → situs ini → "Aplikasi di perangkat" → Izinkan. Lalu cetak lagi.',
+  });
+}
+
+/**
  * The browser dialog is a fallback, and a silent one. A tablet that cannot
  * reach the bridge prints a millimetre page instead of an ESC/POS document,
  * and a page cannot reach the edge of a print head — so a receipt that comes
@@ -363,11 +396,32 @@ async function runPrintJob(
   request: BridgePrintRequest,
   browserFallback: () => void,
 ): Promise<void> {
-  const result = await printViaBridge(request);
+  const permission = await loopbackPermission();
+  if (permission === "denied") {
+    reportPermissionDenied();
+    return;
+  }
+
+  // The first request is what triggers Chrome's prompt, so give the cashier
+  // time to answer it instead of aborting the print after 20 seconds.
+  const stopExplaining = permission === "prompt" ? explainPermissionPrompt() : null;
+  const result = await printViaBridge(request, {
+    timeoutMs: permission === "prompt" ? BRIDGE_PERMISSION_TIMEOUT_MS : undefined,
+  });
+  stopExplaining?.();
+
   if (result.kind === "printed") return;
   if (result.kind === "unavailable") {
     reportBrowserFallback();
     browserFallback();
+    return;
+  }
+  if (result.kind === "permission") {
+    reportPermissionDenied();
+    return;
+  }
+  if (result.kind === "timeout") {
+    reportPrintFailure("Cleanter tidak merespons. Tunggu sebentar, lalu cetak lagi.");
     return;
   }
   reportPrintFailure(result.message);
