@@ -76,16 +76,14 @@ function buildReceiptItemsHtml(cartItems: CartItem[], showPrice = true): string 
       // Full size, not bold — the same weight the item itself is set at, so
       // the only thing separating an add-on from its item is the indent and the
       // missing bold. See `thermalItemLines` for the thermal-side reasoning.
-      addonLines = '<div style="color: #444; padding-left: 6mm;">' + parts.join("<br>") + "</div>";
+      addonLines = '<div style="padding-left: 6mm;">' + parts.join("<br>") + "</div>";
     }
     let noteLine = item.notes
-      ? '<div style="font-style: italic; color: #666; padding-left: 6mm;">Note: ' +
-        item.notes +
-        "</div>"
+      ? '<div style="font-style: italic; padding-left: 6mm;">Note: ' + item.notes + "</div>"
       : "";
     itemsHtml +=
       '<div style="margin-bottom: 2mm;">' +
-      '<div style="display: flex; font-size: 11px; font-weight: bold;">' +
+      '<div style="display: flex; font-weight: bold;">' +
       '<div style="width: 6mm; flex: none; text-align: left;">' +
       item.quantity +
       "</div>" +
@@ -131,10 +129,35 @@ const PULL_TRAILER_FEED_LINES = 6;
 
 /**
  * Height of one line of text on the roll — used only to size the browser
- * fallback's blank trailer to match the thermal one. The receipt is set at
- * 11px with 1.5 line-height, so a line is about 3.7mm.
+ * fallback's blank trailer to match the thermal feed. It measures six printer
+ * lines, not six CSS line boxes, so it stays independent of the browser font
+ * size.
  */
 const RECEIPT_LINE_MM = 3.7;
+
+/**
+ * Shared styles for the three browser fallbacks. The thermal printer has one
+ * narrow monospaced face, no images, and a bold hierarchy; the fallback copies
+ * that so a tablet that cannot reach the bridge still prints a document the
+ * counter recognizes. The body is 13px because the old 11px page came out
+ * smaller than the thermal head once the print service scaled the 58mm page.
+ */
+const FALLBACK_FONT = "'Courier New', monospace";
+
+const FALLBACK_BASE_CSS = [
+  "@page { margin: 0; size: " + RECEIPT_WIDTH_MM + "mm auto; }",
+  "body { font-family: " +
+    FALLBACK_FONT +
+    "; width: " +
+    RECEIPT_PRINT_WIDTH_MM +
+    "mm; box-sizing: border-box; margin: 0; padding: 2mm; font-size: 13px; line-height: 1.35; overflow-wrap: break-word; }",
+  ".center { text-align: center; }",
+  ".header { font-size: 18px; font-weight: bold; margin-bottom: 1mm; }",
+  ".subheader { font-size: 12px; margin-bottom: 1mm; }",
+  ".divider { border-top: 1px dashed #000; margin: 2mm 0; }",
+  ".row { display: flex; justify-content: space-between; }",
+  ".total { font-size: 16px; font-weight: bold; margin-top: 2mm; }",
+];
 
 /** Cleanter's line widths: 48 characters on 80mm paper, 32 on 58mm. */
 const THERMAL_80MM_CHARS = 48;
@@ -532,35 +555,20 @@ function printReceiptInBrowser({
     "<html><head>",
     "<title>Struk - " + idStr + "</title>",
     "<style>",
-    "@page { margin: 0; size: " + RECEIPT_WIDTH_MM + "mm auto; }",
-    "body { font-family: 'Courier New', monospace; width: " +
-      RECEIPT_PRINT_WIDTH_MM +
-      "mm; box-sizing: border-box; margin: 0; padding: 2mm; font-size: 11px; position: relative; overflow-wrap: break-word; }",
-    ".wm-wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }",
-    ".wm-wrap img { max-width: 45mm; opacity: 0.06; }",
-    ".content { position: relative; z-index: 1; }",
-    ".center { text-align: center; }",
-    ".logo { max-width: 25mm; max-height: 15mm; margin-bottom: 1mm; }",
-    ".header { font-size: 14px; font-weight: bold; margin-bottom: 1mm; }",
-    ".subheader { font-size: 10px; color: #444; margin-bottom: 1mm; }",
-    ".divider { border-top: 1px dashed #000; margin: 2mm 0; }",
-    ".colhead { display: flex; justify-content: space-between; font-size: 10px; color: #444; margin-bottom: 1mm; }",
+    ...FALLBACK_BASE_CSS,
+    ".colhead { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 1mm; }",
     ".colhead .qty { width: 6mm; flex: none; }",
     // The name column takes the slack; without it "Harga" is drawn straight
     // after "Nama Menu" and the two read as one word.
     ".colhead span:nth-child(2) { flex: 1; }",
-    ".row { display: flex; justify-content: space-between; }",
-    ".total { font-size: 13px; font-weight: bold; margin-top: 2mm; }",
-    ".footer { margin-top: 4mm; font-size: 11px; color: #444; text-align: center; }",
-    ".tagline { margin-top: 1mm; font-size: 12px; font-weight: bold; text-align: center; }",
+    ".footer { margin-top: 4mm; font-size: 13px; text-align: center; }",
+    ".tagline { margin-top: 1mm; font-size: 15px; font-weight: bold; text-align: center; }",
     // Blank tail so the receipt can be pulled off the slot without tearing it
     // inside the printer — the browser stand-in for the thermal feed.
     ".trailer { height: " + (PULL_TRAILER_FEED_LINES * RECEIPT_LINE_MM).toString() + "mm; }",
     "</style></head><body>",
-    '<div class="wm-wrap"><img src="/logo-for-light-mode.png" alt="" /></div>',
-    '<div class="content">',
-    // Header: Logo + brand, then outlet address & phone from branch info.
-    '<div class="center"><img class="logo" src="/logo-for-light-mode.png" alt="Omoiyari" /></div>',
+    // Header: brand, then outlet address & phone from branch info. No logo:
+    // the thermal path has none, and an image would delay window.print().
     '<div class="center header">Omoiyari</div>',
     '<div class="center subheader">' + (branchAddress || branchName) + "</div>",
     branchAddress ? '<div class="center subheader">' + branchName + "</div>" : "",
@@ -612,7 +620,6 @@ function printReceiptInBrowser({
     '<div class="tagline">' + TAGLINE + "</div>",
     // Blank tail for the tear bar — see PULL_TRAILER_FEED_LINES.
     '<div class="trailer"></div>',
-    "</div>",
     "<script>window.onload = function() { window.print(); setTimeout(function() { window.close(); }, 500); }</script>",
     "</body></html>",
   );
@@ -720,37 +727,22 @@ function printBillInBrowser({
     "<html><head>",
     "<title>Bill</title>",
     "<style>",
-    "@page { margin: 0; size: " + RECEIPT_WIDTH_MM + "mm auto; }",
-    "body { font-family: 'Courier New', monospace; width: " +
-      RECEIPT_PRINT_WIDTH_MM +
-      "mm; box-sizing: border-box; margin: 0; padding: 2mm; font-size: 11px; position: relative; overflow-wrap: break-word; }",
-    ".wm-wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }",
-    ".wm-wrap img { max-width: 45mm; opacity: 0.06; }",
-    ".content { position: relative; z-index: 1; }",
-    ".center { text-align: center; }",
-    ".logo { max-width: 25mm; max-height: 15mm; margin-bottom: 1mm; }",
-    ".header { font-size: 14px; font-weight: bold; margin-bottom: 1mm; }",
-    ".subheader { font-size: 10px; color: #444; margin-bottom: 1mm; }",
-    ".divider { border-top: 1px dashed #000; margin: 2mm 0; }",
-    ".colhead { display: flex; justify-content: space-between; font-size: 10px; color: #444; margin-bottom: 1mm; }",
+    ...FALLBACK_BASE_CSS,
+    ".colhead { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 1mm; }",
     ".colhead .qty { width: 6mm; flex: none; }",
     // The name column takes the slack; without it "Harga" is drawn straight
     // after "Nama Menu" and the two read as one word.
     ".colhead span:nth-child(2) { flex: 1; }",
-    ".row { display: flex; justify-content: space-between; }",
-    ".total { font-size: 13px; font-weight: bold; margin-top: 2mm; }",
-    ".footer { margin-top: 4mm; font-size: 11px; color: #444; text-align: center; }",
-    ".tagline { margin-top: 1mm; font-size: 12px; font-weight: bold; text-align: center; }",
+    ".footer { margin-top: 4mm; font-size: 13px; text-align: center; }",
+    ".tagline { margin-top: 1mm; font-size: 15px; font-weight: bold; text-align: center; }",
     // Blank tail so the receipt can be pulled off the slot without tearing it
     // inside the printer — the browser stand-in for the thermal feed.
     ".trailer { height: " + (PULL_TRAILER_FEED_LINES * RECEIPT_LINE_MM).toString() + "mm; }",
-    ".watermark { text-align: center; border: 2px dashed #999; padding: 2mm; margin: 3mm 0; color: #999; font-weight: bold; font-size: 13px; }",
+    ".watermark { text-align: center; border: 2px dashed #999; padding: 2mm; margin: 3mm 0; color: #999; font-weight: bold; font-size: 16px; }",
     "</style></head><body>",
-    '<div class="wm-wrap"><img src="/logo-for-light-mode.png" alt="" /></div>',
-    '<div class="content">',
     '<div class="watermark">BELUM DIBAYAR / UNPAID</div>',
-    // Header: Logo + brand, then outlet address & phone from branch info.
-    '<div class="center"><img class="logo" src="/logo-for-light-mode.png" alt="Omoiyari" /></div>',
+    // Header: brand, then outlet address & phone from branch info. No logo:
+    // the thermal path has none, and an image would delay window.print().
     '<div class="center header">Omoiyari</div>',
     '<div class="center subheader">' + (branchAddress || branchName) + "</div>",
     branchAddress ? '<div class="center subheader">' + branchName + "</div>" : "",
@@ -798,7 +790,6 @@ function printBillInBrowser({
     '<div class="watermark">BELUM DIBAYAR</div>',
     // Blank tail for the tear bar — see PULL_TRAILER_FEED_LINES.
     '<div class="trailer"></div>',
-    "</div>",
     "<script>window.onload = function() { window.print(); setTimeout(function() { window.close(); }, 500); }</script>",
     "</body></html>",
   );
@@ -907,27 +898,12 @@ function printCheckerInBrowser({
     "<html><head>",
     "<title>Checker</title>",
     "<style>",
-    "@page { margin: 0; size: " + RECEIPT_WIDTH_MM + "mm auto; }",
-    "body { font-family: 'Courier New', monospace; width: " +
-      RECEIPT_PRINT_WIDTH_MM +
-      "mm; box-sizing: border-box; margin: 0; padding: 2mm; font-size: 11px; position: relative; overflow-wrap: break-word; }",
-    ".wm-wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; }",
-    ".wm-wrap img { max-width: 45mm; opacity: 0.06; }",
-    ".content { position: relative; z-index: 1; }",
-    ".center { text-align: center; }",
-    ".logo { max-width: 25mm; max-height: 15mm; margin-bottom: 1mm; }",
-    ".header { font-size: 14px; font-weight: bold; margin-bottom: 1mm; }",
-    ".subheader { font-size: 10px; color: #444; margin-bottom: 1mm; }",
-    ".divider { border-top: 1px dashed #000; margin: 2mm 0; }",
-    ".row { display: flex; justify-content: space-between; }",
-    ".colhead { display: flex; font-size: 10px; color: #444; margin-bottom: 1mm; }",
+    ...FALLBACK_BASE_CSS,
+    ".colhead { display: flex; font-size: 12px; margin-bottom: 1mm; }",
     ".colhead .qty { width: 6mm; flex: none; }",
-    ".watermark { text-align: center; border: 2px dashed #999; padding: 2mm; margin: 3mm 0; color: #999; font-weight: bold; font-size: 13px; }",
+    ".watermark { text-align: center; border: 2px dashed #999; padding: 2mm; margin: 3mm 0; color: #999; font-weight: bold; font-size: 16px; }",
     "</style></head><body>",
-    '<div class="wm-wrap"><img src="/logo-for-light-mode.png" alt="" /></div>',
-    '<div class="content">',
     '<div class="watermark">CHECKER</div>',
-    '<div class="center"><img class="logo" src="/logo-for-light-mode.png" alt="Omoiyari" /></div>',
     '<div class="center header">Omoiyari</div>',
     '<div class="center subheader">' + (branchAddress || branchName) + "</div>",
     branchAddress ? '<div class="center subheader">' + branchName + "</div>" : "",
@@ -945,7 +921,6 @@ function printCheckerInBrowser({
     // Column header: Jumlah | Nama menu. No Harga — nothing here is priced.
     '<div class="colhead"><span class="qty">Jml</span><span>Nama Menu</span></div>',
     itemsHtml,
-    "</div>",
     "<script>window.onload = function() { window.print(); setTimeout(function() { window.close(); }, 500); }</script>",
     "</body></html>",
   ];

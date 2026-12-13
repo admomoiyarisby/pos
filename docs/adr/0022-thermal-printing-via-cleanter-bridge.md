@@ -112,11 +112,12 @@ behaviour.
   48mm of head, so the HTML documents are 48mm wide with
   `box-sizing: border-box`. Built at the roll's 57mm they printed their
   right-hand column off the edge of the paper: the price column vanished and
-  "Rp 35.000" arrived as "Rp 3". Because that page is a whole document, it is
-  also the only path that prints the logo — which makes a receipt on the
-  counter a reliable tell of which transport ran. The app now says so as well
-  (`reportBrowserFallback`), so a branch stuck on the fallback is visible
-  instead of quietly printing narrower receipts.
+  "Rp 35.000" arrived as "Rp 3". The page uses one monospaced face at 13px and
+  the same bold hierarchy as the thermal document, and it prints **no logo**:
+  the thermal path has none, and an image would hold `window.print()` until it
+  loaded. The on-screen warning (`reportBrowserFallback`) is now the tell that
+  a branch is stuck on the fallback, so the problem stays visible instead of
+  quietly printing narrower receipts.
 - Not yet done: the logo is dropped on thermal prints. Embedding it would mean
   rasterising a PNG into the payload and a thermal head renders transparency as
   a black block unless the image is pre-flattened and dithered — worth doing

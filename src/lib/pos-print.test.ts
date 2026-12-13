@@ -571,6 +571,30 @@ describe("browser fallback layout", () => {
     expect(html()).toContain("size: 58mm auto");
     expect(html()).toContain("width: 48mm; box-sizing: border-box");
     expect(html()).not.toContain("width: 57mm");
+    // The thermal head is the reference, so the fallback uses the same
+    // narrow monospace face at a size that survives the print service.
+    expect(html()).toContain("font-family: 'Courier New', monospace");
+    expect(html()).toContain("font-size: 13px");
+  });
+
+  it("prints no logo image on any fallback document", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    let html = capturePrintHtml();
+
+    await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Rungkut" });
+    await printBill({
+      cartItems: [cartItem],
+      branchName: "Omoiyari Rungkut",
+      subtotal: 30000,
+      voucherDiscount: 0,
+      taxAmount: 3000,
+      finalTotal: 33000,
+      orderCode: "B-1",
+    });
+    await printChecker({ cartItems: [cartItem], branchName: "Omoiyari Rungkut" });
+
+    // The thermal path has no logo, and an image would delay window.print().
+    expect(html()).not.toContain("<img");
   });
 
   it("pushes the column header apart instead of printing Nama MenuHarga", async () => {
