@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { checkBridgeHealth } from "#/lib/print-bridge";
+import { checkBridgeHealth, requestLoopbackAccess } from "#/lib/print-bridge";
 import { printBill, printChecker, printReceipt, printSCMInvoice } from "#/lib/pos-print";
 import type { CartItem, OrderResult } from "#/lib/pos-types";
 
@@ -96,11 +96,11 @@ const printedBody = JSON.stringify({ status: "printed", jobId: "job-1" });
  */
 let restorePermission: (() => void) | null = null;
 
-function stubLoopbackPermission(state: PermissionState): void {
+function stubLoopbackPermission(state: () => PermissionState): void {
   const original = Object.getOwnPropertyDescriptor(navigator, "permissions");
   Object.defineProperty(navigator, "permissions", {
     configurable: true,
-    value: { query: vi.fn().mockResolvedValue({ state }) },
+    value: { query: vi.fn().mockImplementation(async () => ({ state: state() })) },
   });
   restorePermission = function () {
     if (original) Object.defineProperty(navigator, "permissions", original);
@@ -488,7 +488,7 @@ describe("local network access permission", () => {
   });
 
   it("does not print or fall back when the permission is denied", async () => {
-    stubLoopbackPermission("denied");
+    stubLoopbackPermission(() => "denied");
     let error = vi.spyOn(toast, "error");
 
     await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
@@ -501,7 +501,7 @@ describe("local network access permission", () => {
   });
 
   it("treats an unanswered prompt as a permission problem, not a missing bridge", async () => {
-    stubLoopbackPermission("prompt");
+    stubLoopbackPermission(() => "prompt");
     fetchMock.mockRejectedValue(new DOMException("timed out", "TimeoutError"));
     let error = vi.spyOn(toast, "error");
 
@@ -512,7 +512,7 @@ describe("local network access permission", () => {
   });
 
   it("still uses the browser on a desktop where the bridge is absent", async () => {
-    stubLoopbackPermission("granted");
+    stubLoopbackPermission(() => "granted");
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
 
     await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Sudirman" });
@@ -523,7 +523,7 @@ describe("local network access permission", () => {
 
 describe("bridge health", () => {
   it("reports a reachable bridge and its printer", async () => {
-    stubLoopbackPermission("granted");
+    stubLoopbackPermission(() => "granted");
     fetchMock.mockResolvedValue(
       bridgeResponse(200, JSON.stringify({ status: "ok", printer: { connected: true } })),
     );
@@ -537,7 +537,7 @@ describe("bridge health", () => {
   });
 
   it("does not reach out when the permission is denied", async () => {
-    stubLoopbackPermission("denied");
+    stubLoopbackPermission(() => "denied");
 
     await expect(checkBridgeHealth()).resolves.toEqual({
       reachable: false,
@@ -545,6 +545,68 @@ describe("bridge health", () => {
       permission: "denied",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("loopback access priming", () => {
+  it("returns at once when the permission is already granted", async () => {
+    stubLoopbackPermission(() => "granted");
+
+    await expect(requestLoopbackAccess()).resolves.toEqual({ kind: "granted" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns denied without touching the bridge", async () => {
+    stubLoopbackPermission(() => "denied");
+
+    await expect(requestLoopbackAccess()).resolves.toEqual({ kind: "denied" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("turns a prompt into granted when the cashier allows the probe", async () => {
+    let state: PermissionState = "prompt";
+    stubLoopbackPermission(() => state);
+    fetchMock.mockImplementation(async () => {
+      state = "granted";
+      return bridgeResponse(200, JSON.stringify({ status: "ok", printer: { connected: true } }));
+    });
+
+    await expect(requestLoopbackAccess()).resolves.toEqual({ kind: "granted" });
+    // /health is the live request that makes Chrome show the prompt.
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:9100/health");
+  });
+
+  it("turns a prompt into denied when the cashier blocks the probe", async () => {
+    let state: PermissionState = "prompt";
+    stubLoopbackPermission(() => state);
+    fetchMock.mockImplementation(async () => {
+      state = "denied";
+      throw new TypeError("Failed to fetch");
+    });
+
+    await expect(requestLoopbackAccess()).resolves.toEqual({ kind: "denied" });
+  });
+
+  it("says the prompt is still open when the bridge answered", async () => {
+    stubLoopbackPermission(() => "prompt");
+    fetchMock.mockResolvedValue(
+      bridgeResponse(200, JSON.stringify({ status: "ok", printer: { connected: true } })),
+    );
+
+    await expect(requestLoopbackAccess()).resolves.toEqual({
+      kind: "prompt",
+      bridgeReachable: true,
+    });
+  });
+
+  it("says the bridge is unreachable when nothing answered", async () => {
+    stubLoopbackPermission(() => "prompt");
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+
+    await expect(requestLoopbackAccess()).resolves.toEqual({
+      kind: "prompt",
+      bridgeReachable: false,
+    });
   });
 });
 

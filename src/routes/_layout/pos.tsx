@@ -41,6 +41,7 @@ import {
   History,
   UtensilsCrossed,
   Receipt,
+  Printer,
   Store,
   Clock3,
   ChevronDown,
@@ -51,6 +52,7 @@ import { toast } from "sonner";
 
 import type { CartModifier, CartItem, MenuItem, Voucher, OrderResult } from "#/lib/pos-types";
 import { printReceipt, printBill, printChecker } from "#/lib/pos-print";
+import { requestLoopbackAccess } from "#/lib/print-bridge";
 import {
   activeRequestsPollMs,
   getStockQuantity,
@@ -242,6 +244,9 @@ function PosPage() {
   let _s5 = useState("");
   let cashAdjustReason = _s5[0];
   let setCashAdjustReason = _s5[1];
+  let _s6 = useState(false);
+  let printerAccessPending = _s6[0];
+  let setPrinterAccessPending = _s6[1];
   let _u = useState<{
     orderId: string;
     reason: string;
@@ -412,6 +417,9 @@ function PosPage() {
 
   // Fetch and print an approved reprint order
   async function printApprovedOrder(orderId: string) {
+    // A reprint fetches the order first; fire the localhost probe inside the
+    // tap so Chrome can still show its permission prompt.
+    void requestLoopbackAccess();
     const orderData = await getOrderWithItems({ data: { id: orderId } });
     if (!orderData) return;
 
@@ -1096,6 +1104,50 @@ function PosPage() {
     void openShiftMutation.mutateAsync({
       data: { branchId: activeBranchId, userId: user.id, cashFloat: Number(cashFloat) },
     });
+  }
+
+  /**
+   * Chrome only shows its Local Network Access prompt for a real request to a
+   * live localhost server, started by a tap. This button is that tap: it
+   * probes Cleanter, reports the result, and offers a tap-to-retry when the
+   * prompt did not appear. Never retry from a timer.
+   */
+  async function handleActivatePrinter() {
+    setPrinterAccessPending(true);
+    try {
+      const result = await requestLoopbackAccess();
+      if (result.kind === "granted") {
+        toast.success("Printer siap", {
+          description: "Izin akses perangkat sudah diberikan.",
+        });
+        return;
+      }
+      if (result.kind === "denied") {
+        toast.error("Izin akses printer diblokir", {
+          description:
+            'Di Chrome: ⋮ → Setelan situs → situs ini → "Aplikasi di perangkat" → Izinkan.',
+        });
+        return;
+      }
+      if (result.bridgeReachable) {
+        toast.info("Chrome sudah ditanya", {
+          description:
+            "Kalau pertanyaan izin tidak muncul, cek bagian atas layar lalu tap Izinkan.",
+        });
+        return;
+      }
+      toast.warning("Cleanter belum terjangkau", {
+        description: "Buka aplikasi Cleanter, lalu tap Aktifkan Printer lagi.",
+        action: {
+          label: "Coba Lagi",
+          onClick: function () {
+            void handleActivatePrinter();
+          },
+        },
+      });
+    } finally {
+      setPrinterAccessPending(false);
+    }
   }
 
   // Take over the currently active shift (shown to logged-in same-branch staff
@@ -2295,6 +2347,20 @@ function PosPage() {
           >
             {openShiftMutation.isPending ? "Membuka..." : "Buka Shift"}
           </button>
+          <button
+            type="button"
+            onClick={function () {
+              void handleActivatePrinter();
+            }}
+            disabled={printerAccessPending}
+            className="w-full h-9 rounded-md border text-sm font-medium inline-flex items-center justify-center gap-2 disabled:opacity-50"
+          >
+            <Printer className="h-4 w-4" />
+            {printerAccessPending ? "Memeriksa..." : "Aktifkan Printer"}
+          </button>
+          <p className="text-xs text-muted-foreground">
+            Chrome akan meminta izin "Aplikasi di perangkat" satu kali. Pilih Izinkan.
+          </p>
         </div>
       </Modal>
 

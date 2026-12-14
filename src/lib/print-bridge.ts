@@ -235,3 +235,31 @@ export async function checkBridgeHealth(): Promise<BridgeHealth> {
     return unreachable;
   }
 }
+
+export type LoopbackAccess =
+  | { kind: "granted" }
+  | { kind: "denied" }
+  | { kind: "prompt"; bridgeReachable: boolean };
+
+/**
+ * Try to make Chrome show its Local Network Access prompt.
+ *
+ * There is no `permissions.request()` for this permission. Chrome shows the
+ * prompt only for a real request to a live localhost server, started by a user
+ * gesture. Call this from a button tap, never from a timer or page load: an
+ * automatic request is refused without a prompt and can make the refusal
+ * stick.
+ */
+export async function requestLoopbackAccess(): Promise<LoopbackAccess> {
+  const before = await loopbackPermission();
+  if (before === "granted") return { kind: "granted" };
+  if (before === "denied") return { kind: "denied" };
+
+  // /health is enough to trigger the prompt and does not print paper.
+  const health = await checkBridgeHealth();
+  const after = await loopbackPermission();
+
+  if (after === "granted") return { kind: "granted" };
+  if (after === "denied") return { kind: "denied" };
+  return { kind: "prompt", bridgeReachable: health.reachable };
+}

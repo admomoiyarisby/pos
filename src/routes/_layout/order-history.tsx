@@ -22,6 +22,7 @@ import { Badge } from "#/components/ui/badge";
 import { Printer, Pencil, Store, X, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { printReceipt } from "#/lib/pos-print";
+import { requestLoopbackAccess } from "#/lib/print-bridge";
 import { ORDER_CHANNEL_OPTIONS, channelLabel } from "#/lib/order-channels";
 import { orderBranchOptions } from "#/lib/order-branches";
 import {
@@ -378,6 +379,9 @@ function OrderHistoryPage() {
               </button>
               <button
                 onClick={async function () {
+                  // The order fetch below yields before the localhost request;
+                  // probe from the tap so Chrome can still show its prompt.
+                  void requestLoopbackAccess();
                   const orderData = await getOrderWithItems({ data: { id: selectedOrder.id } });
                   if (!orderData) return;
                   const cartItems = orderData.items.map((item: any) => ({
