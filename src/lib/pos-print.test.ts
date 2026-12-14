@@ -633,10 +633,13 @@ describe("browser fallback layout", () => {
     expect(html()).toContain("size: 58mm auto");
     expect(html()).toContain("width: 48mm; box-sizing: border-box");
     expect(html()).not.toContain("width: 57mm");
-    // The thermal head is the reference, so the fallback uses the same
-    // narrow monospace face at a size that survives the print service.
-    expect(html()).toContain("font-family: 'Courier New', monospace");
-    expect(html()).toContain("font-size: 13px");
+    // The thermal head is the reference: a sans monospace at the size that
+    // keeps 32 characters inside the 48mm head, and the same `1x Name` item
+    // line with a 3-character add-on indent.
+    expect(html()).toContain('font-family: "Roboto Mono"');
+    expect(html()).toContain("font-size: 9px");
+    expect(html()).toContain("2x Nasi Goreng");
+    expect(html()).toContain(".addon { padding-left: 3ch; }");
   });
 
   it("prints no logo image on any fallback document", async () => {
@@ -659,22 +662,25 @@ describe("browser fallback layout", () => {
     expect(html()).not.toContain("<img");
   });
 
-  it("pushes the column header apart instead of printing Nama MenuHarga", async () => {
+  it("keeps Jml and Nama Menu apart instead of printing JmlNama Menu", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     let html = capturePrintHtml();
 
     await printReceipt({ order: order, cartItems: [cartItem], branchName: "Omoiyari Rungkut" });
 
     expect(html()).toContain(".colhead { display: flex; justify-content: space-between");
-    expect(html()).toContain(".colhead span:nth-child(2) { flex: 1; }");
+    expect(html()).toContain("Jml&nbsp;&nbsp;Nama Menu");
+    // The thermal row uses one label, not a separate quantity column.
+    expect(html()).not.toContain('class="qty"');
   });
 
-  it("gives the checker the column header it used to render as one word", async () => {
+  it("gives the checker the same two-column-free header as the thermal slip", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     let html = capturePrintHtml();
 
     await printChecker({ cartItems: [cartItem], branchName: "Omoiyari Rungkut" });
 
-    expect(html()).toContain(".colhead { display: flex;");
+    expect(html()).toContain('<div class="colhead">Jml&nbsp;&nbsp;Nama Menu</div>');
+    expect(html()).not.toContain('class="qty"');
   });
 });

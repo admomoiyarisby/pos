@@ -112,8 +112,9 @@ behaviour.
   48mm of head, so the HTML documents are 48mm wide with
   `box-sizing: border-box`. Built at the roll's 57mm they printed their
   right-hand column off the edge of the paper: the price column vanished and
-  "Rp 35.000" arrived as "Rp 3". The page uses one monospaced face at 13px and
-  the same bold hierarchy as the thermal document, and it prints **no logo**:
+  "Rp 35.000" arrived as "Rp 3". The page uses one sans-serif monospace at the
+  size that fits 32 characters (9px), the same `1x Name` item line and
+  3-character add-on indent as the thermal document, and it prints **no logo**:
   the thermal path has none, and an image would hold `window.print()` until it
   loaded. The on-screen warning (`reportBrowserFallback`) is now the tell that
   a branch is stuck on the fallback, so the problem stays visible instead of
