@@ -132,11 +132,12 @@ const RECEIPT_LINE_MM = 3.7;
 
 /**
  * Shared styles for the three browser fallbacks. The thermal printer uses a
- * narrow sans-serif monospace and fits 32 characters across the 48mm head, so
- * the fallback uses the same density and the same bold hierarchy. Courier New
- * is deliberately absent: it has serifs and prints visibly unlike the thermal
- * face. Nine pixels is the size that keeps 32 characters inside the head at
- * 96dpi; the old 11-13px page wrapped long before the thermal one did.
+ * tall, narrow sans-serif monospace: a 12×24 dot cell is about 1.5mm wide and
+ * 3.0mm high. A normal monospace at 11px has the right height, but its 0.6em
+ * advance is too wide for 32 characters, so the fallback condenses it by
+ * 0.1em. That keeps the 32-character grid and the thermal glyph height without
+ * a web font. Courier New is deliberately absent: it has serifs and a small
+ * x-height, and it prints visibly unlike the thermal face.
  */
 const FALLBACK_FONT =
   '"Roboto Mono", "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace';
@@ -147,9 +148,9 @@ const FALLBACK_BASE_CSS = [
     FALLBACK_FONT +
     "; width: " +
     RECEIPT_PRINT_WIDTH_MM +
-    "mm; box-sizing: border-box; margin: 0; padding: 0 1mm; font-size: 9px; line-height: 1.25; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-wrap: break-word; }",
+    "mm; box-sizing: border-box; margin: 0; padding: 0 0.5mm; font-size: 11px; line-height: 1.1; letter-spacing: -0.1em; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-wrap: break-word; }",
   ".center { text-align: center; }",
-  ".title { font-size: 14px; font-weight: bold; margin-bottom: 0.5mm; }",
+  ".title { font-size: 15px; font-weight: bold; margin-bottom: 0.5mm; }",
   ".header { font-size: 11px; font-weight: bold; margin-bottom: 0.5mm; }",
   ".subheader { font-size: 9px; margin-bottom: 0.5mm; }",
   ".divider { border-top: 1px dashed #000; margin: 1.5mm 0; }",
@@ -157,9 +158,10 @@ const FALLBACK_BASE_CSS = [
   ".total { font-size: 11px; font-weight: bold; margin-top: 1mm; }",
   ".item { margin-bottom: 0; }",
   ".item-row { display: flex; justify-content: space-between; gap: 1mm; font-weight: bold; }",
-  ".item-name { flex: 1; min-width: 0; padding-left: 3ch; text-indent: -3ch; overflow-wrap: break-word; }",
+  // Three thermal character cells at the condensed 0.5em advance.
+  ".item-name { flex: 1; min-width: 0; padding-left: 1.5em; text-indent: -1.5em; overflow-wrap: break-word; }",
   ".item-price { white-space: nowrap; }",
-  ".addon { padding-left: 3ch; }",
+  ".addon { padding-left: 1.5em; }",
 ];
 
 /** Cleanter's line widths: 48 characters on 80mm paper, 32 on 58mm. */
@@ -560,8 +562,8 @@ function printReceiptInBrowser({
     "<style>",
     ...FALLBACK_BASE_CSS,
     ".colhead { display: flex; justify-content: space-between; gap: 1mm; font-size: 9px; margin-bottom: 0.5mm; }",
-    ".footer { margin-top: 2mm; font-size: 9px; text-align: center; }",
-    ".tagline { margin-top: 0.5mm; font-size: 10px; font-weight: bold; text-align: center; }",
+    ".footer { margin-top: 2mm; font-size: 11px; text-align: center; }",
+    ".tagline { margin-top: 0.5mm; font-size: 11px; font-weight: bold; text-align: center; }",
     // Blank tail so the receipt can be pulled off the slot without tearing it
     // inside the printer — the browser stand-in for the thermal feed.
     ".trailer { height: " + (PULL_TRAILER_FEED_LINES * RECEIPT_LINE_MM).toString() + "mm; }",
@@ -724,8 +726,8 @@ function printBillInBrowser({
     "<style>",
     ...FALLBACK_BASE_CSS,
     ".colhead { display: flex; justify-content: space-between; gap: 1mm; font-size: 9px; margin-bottom: 0.5mm; }",
-    ".footer { margin-top: 2mm; font-size: 9px; text-align: center; }",
-    ".tagline { margin-top: 0.5mm; font-size: 10px; font-weight: bold; text-align: center; }",
+    ".footer { margin-top: 2mm; font-size: 11px; text-align: center; }",
+    ".tagline { margin-top: 0.5mm; font-size: 11px; font-weight: bold; text-align: center; }",
     // Blank tail so the receipt can be pulled off the slot without tearing it
     // inside the printer — the browser stand-in for the thermal feed.
     ".trailer { height: " + (PULL_TRAILER_FEED_LINES * RECEIPT_LINE_MM).toString() + "mm; }",

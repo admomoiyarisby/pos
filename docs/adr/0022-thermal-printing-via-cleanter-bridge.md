@@ -112,8 +112,10 @@ behaviour.
   48mm of head, so the HTML documents are 48mm wide with
   `box-sizing: border-box`. Built at the roll's 57mm they printed their
   right-hand column off the edge of the paper: the price column vanished and
-  "Rp 35.000" arrived as "Rp 3". The page uses one sans-serif monospace at the
-  size that fits 32 characters (9px), the same `1x Name` item line and
+  "Rp 35.000" arrived as "Rp 3". The page uses one sans-serif monospace at 11px
+  with `-0.1em` tracking: 11px matches the thermal glyph height, and the
+  negative tracking condenses the 0.6em advance to 0.5em so 32 characters
+  still fit the 48mm head. It keeps the same `1x Name` item line and
   3-character add-on indent as the thermal document, and it prints **no logo**:
   the thermal path has none, and an image would hold `window.print()` until it
   loaded. The on-screen warning (`reportBrowserFallback`) is now the tell that

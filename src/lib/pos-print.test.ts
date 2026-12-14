@@ -633,13 +633,13 @@ describe("browser fallback layout", () => {
     expect(html()).toContain("size: 58mm auto");
     expect(html()).toContain("width: 48mm; box-sizing: border-box");
     expect(html()).not.toContain("width: 57mm");
-    // The thermal head is the reference: a sans monospace at the size that
-    // keeps 32 characters inside the 48mm head, and the same `1x Name` item
-    // line with a 3-character add-on indent.
+    // The thermal head is the reference: a sans monospace tall enough for the
+    // 12×24 dot cell, condensed by 0.1em so 32 characters still fit the 48mm
+    // head, and the same `1x Name` item line with a 3-character add-on indent.
     expect(html()).toContain('font-family: "Roboto Mono"');
-    expect(html()).toContain("font-size: 9px");
+    expect(html()).toContain("font-size: 11px; line-height: 1.1; letter-spacing: -0.1em");
     expect(html()).toContain("2x Nasi Goreng");
-    expect(html()).toContain(".addon { padding-left: 3ch; }");
+    expect(html()).toContain(".addon { padding-left: 1.5em; }");
   });
 
   it("prints no logo image on any fallback document", async () => {
