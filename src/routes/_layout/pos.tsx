@@ -1283,6 +1283,21 @@ function PosPage() {
                   Buka Shift
                 </button>
               )}
+              <button
+                type="button"
+                onClick={function () {
+                  void handleActivatePrinter();
+                }}
+                disabled={printerAccessPending}
+                aria-label="Aktifkan printer"
+                title="Aktifkan izin printer dan cek Cleanter"
+                className="inline-flex items-center gap-1.5 h-8 shrink-0 whitespace-nowrap rounded-full border bg-card px-3 text-xs font-medium hover:bg-muted disabled:opacity-50"
+              >
+                <Printer className="h-3 w-3" />
+                <span className="hidden sm:inline">
+                  {printerAccessPending ? "Memeriksa..." : "Printer"}
+                </span>
+              </button>
             </div>
             <div className="flex flex-col gap-2 md:flex-row md:items-center">
               <div className="relative flex-1 md:max-w-[360px]">
